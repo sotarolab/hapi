@@ -95,20 +95,26 @@ def read_hefs(path: Path) -> dict[date, list[float]]:
     return rows
 
 
-def read_quantiles(path: Path) -> dict[date, list[float]]:
-    """{day: quantile values in cfs} from a model forecast CSV (date, lead, q05, q25, ...)."""
+def read_quantiles(path: Path) -> tuple[dict[date, list[float]], tuple[int, int] | None]:
+    """{day: quantile values in cfs} from a model forecast CSV (date, lead, q05, q25, ...), and where its q05
+    and q95 columns sit among the quantiles: the edges of its 90% band."""
     with path.open() as f:
         rows = list(csv.reader(f))
-    return {date.fromisoformat(r[0]): [float(x) for x in r[2:]] for r in rows[1:]}
+    names = rows[0][2:]
+    # shortcut: a file without q05 and q95 has no 90% band and is scored by position, like an ensemble;
+    # make the contract require both if a model ever issues another grid.
+    band = (names.index("q05"), names.index("q95")) if {"q05", "q95"} <= set(names) else None
+    return {date.fromisoformat(r[0]): [float(x) for x in r[2:]] for r in rows[1:]}, band
 
 
-def forecasts(out: Path, lid: str) -> list[tuple[str, date, dict[date, list[float]]]]:
-    """(product, issue day, {day: members}) for every archived forecast of lid; one per product and issue day."""
+def forecasts(out: Path, lid: str) -> list[tuple[str, date, dict[date, list[float]], tuple[int, int] | None]]:
+    """(product, issue day, {day: members}, band) for every archived forecast of lid; one per product and issue
+    day. `band` is where a model's q05 and q95 sit among its sorted quantiles, None for an ensemble."""
     latest = {}  # the newest archived HEFS file per issue day wins
     for p in sorted((out / "hefs_daily" / lid).glob("*.gz")):
         fc = read_hefs(p)
         if fc:  # a file of missing values holds no forecast
-            latest[("hefs", min(fc) + timedelta(days=1))] = fc  # the first row is the day before the issue
+            latest[("hefs", min(fc) + timedelta(days=1))] = (fc, None)  # the first row is the day before the issue
     for p in sorted((out / "forecasts").glob(f"*/{lid}/*.csv")):
         if "T" in p.stem:  # an hourly forecast: drawn by site.py, not scored yet
             continue
@@ -117,7 +123,7 @@ def forecasts(out: Path, lid: str) -> list[tuple[str, date, dict[date, list[floa
             print(f"BAD FORECAST {p.relative_to(out)}: {errors[0]}", file=sys.stderr)
             continue
         latest[(p.parent.parent.name, date.fromisoformat(p.stem))] = read_quantiles(p)
-    return [(product, issue, fc) for (product, issue), fc in latest.items()]
+    return [(product, issue, fc, band) for (product, issue), (fc, band) in latest.items()]
 
 
 def crps(members: list[float], y: float) -> float:
@@ -140,7 +146,7 @@ def score(out: Path) -> list[dict]:
         for d, v in obs.items():
             if v >= 0:
                 by_doy[(d.month, d.day)].append((d.year, v))
-        for product, issue, fc in forecasts(out, lid):
+        for product, issue, fc, band in forecasts(out, lid):
             last = obs.get(issue - timedelta(days=1))  # the newest complete day when the run was issued
             for lead in LEADS:
                 day = issue + timedelta(days=lead)
@@ -149,6 +155,7 @@ def score(out: Path) -> list[dict]:
                 if y is None or y < 0 or last is None or last < 0 or day not in fc or len(clim) < MIN_CLIM_YEARS:
                     continue
                 m = sorted(fc[day])
+                lo, hi = band or (round(0.05 * (len(m) - 1)), round(0.95 * (len(m) - 1)))  # 5% and 95% of an ensemble
                 rows.append(
                     {
                         "product": product,
@@ -159,7 +166,7 @@ def score(out: Path) -> list[dict]:
                         "crps": round(crps(m, y), 1),
                         "crps_persistence": round(abs(last - y), 1),
                         "crps_climatology": round(crps(clim, y), 1),
-                        "in90": int(m[round(0.05 * (len(m) - 1))] <= y <= m[round(0.95 * (len(m) - 1))]),
+                        "in90": int(m[lo] <= y <= m[hi]),
                     }
                 )
     return rows
