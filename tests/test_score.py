@@ -32,7 +32,7 @@ def test_missing_marker_is_not_a_forecast(tmp_path):
     fc = score.read_hefs(d / "20261114T123000Z.gz")
     assert fc == {date(2026, 11, 13): [500.0, 500.0], date(2026, 11, 14): [1500.0]}  # the marker and its day are gone
     (d / "20261115T123000Z.gz").write_bytes(gzip.compress(b"GMT,FOLC1\n,SQME\n2026-11-15 12:00:00,-999\n"))
-    issues = [issue for _, issue, _ in score.forecasts(tmp_path, "FOLC1")]
+    issues = [issue for _, issue, _, _ in score.forecasts(tmp_path, "FOLC1")]
     assert issues == [date(2026, 11, 14)]  # the file with no analysis is left out whole
 
 
@@ -85,6 +85,18 @@ def test_score_one_forecast_day(tmp_path):
     assert (r["lid"], r["lead"], r["obs_cfs"], r["crps_persistence"], r["in90"]) == ("FOLC1", 1, 1000, 500, 1)
     assert r["crps"] == round(score.crps([x * 1000 for x in members], 1000), 1) < 50
     assert rows[1]["crps"] == round(score.crps([900, 1000, 1100], 1000), 1) and rows[1]["in90"] == 1
+
+
+def test_model_band_is_q05_to_q95(tmp_path):
+    test_score_one_forecast_day(tmp_path)  # the observed day is 1,000 cfs
+    d = tmp_path / "forecasts" / "seven_v1" / "FOLC1"
+    d.mkdir(parents=True)
+    # seven quantiles: by position the upper edge of the band would be q99, and 1,000 cfs would count as inside
+    (d / "2026-11-14.csv").write_text(
+        "date,lead,q05,q25,q50,q75,q90,q95,q99\n2026-11-15,1,400,500,600,700,800,900,1100\n"
+    )
+    [row] = [r for r in score.score(tmp_path) if r["product"] == "seven_v1"]
+    assert row["in90"] == 0
 
 
 def test_score_skips_bad_file_and_keeps_good_ones(tmp_path, capsys):

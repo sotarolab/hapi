@@ -45,6 +45,16 @@ def test_build_writes_index_and_point_files(tmp_path):
     assert fol["weather"] is None and guec["weather"] is None  # nothing archived by weather.py
 
 
+def test_scorecard_coverage_keeps_three_decimals(tmp_path):
+    (tmp_path / "scores").mkdir()
+    rows = [f"hefs,FOLC1,2026-11-{14 + i},1,1000,50.0,500.0,60.0,{inside}" for i, inside in enumerate([1, 1, 0])]
+    (tmp_path / "scores" / "inflow_daily.csv").write_text(
+        "product,lid,issue,lead,obs_cfs,crps,crps_persistence,crps_climatology,in90\n" + "\n".join(rows) + "\n"
+    )
+    [cell] = site.scorecards(tmp_path)["by_lead"]
+    assert cell["cov90"] == 0.667 and cell["crps"] == 50.0  # two of three days, not 0.7
+
+
 def test_ivt_file_stitches_past_analyses_and_the_newest_forecast(tmp_path):
     d = tmp_path / "ivt_gfs"
     d.mkdir()

@@ -57,7 +57,7 @@ def run(tmp_path, calls: list) -> int:
 
 def test_written_file_is_read_by_the_scorer(tmp_path):
     assert run(tmp_path, []) == 0
-    [(product, issue, fc)] = score.forecasts(tmp_path, "FOLC1")
+    [(product, issue, fc, _)] = score.forecasts(tmp_path, "FOLC1")
     assert (product, issue, len(fc)) == ("hefs", DAY, 2 + max(score.LEADS))  # the issue day, the leads, one day more
     assert fc[min(fc)] == [1000.0, 1919.0, 1838.0]  # kcfs in the file, cfs for the scorer
 

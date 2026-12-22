@@ -408,7 +408,7 @@ def scorecards(out: Path) -> dict:
     for name, g in groups.items():
         cells = []
         for (product, key), rs in sorted(g.items()):
-            mean = lambda k: round(sum(float(x[k]) for x in rs) / len(rs), 1)
+            mean = lambda k, digits=1: round(sum(float(x[k]) for x in rs) / len(rs), digits)
             cells.append(
                 {
                     "product": product,
@@ -417,7 +417,7 @@ def scorecards(out: Path) -> dict:
                     "crps": mean("crps"),
                     "crps_persistence": mean("crps_persistence"),
                     "crps_climatology": mean("crps_climatology"),
-                    "cov90": round(mean("in90"), 3),
+                    "cov90": mean("in90", 3),
                     "thin": len(rs) < MIN_PAIRS,
                 }
             )
