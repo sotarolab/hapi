@@ -57,7 +57,7 @@ the forecast, with the legend.
 
 Live: `live.py` rewrites `data/live/<lid>.json` every run with the week's hourly observed flow at each point
 (at the reservoirs a centred 24-hour mean of CDEC's hourly computed inflow, written only where the hourly values vary less than their mean; at the gauges the NWS observed series) and each gauge's NWS flood
-categories in cfs, read off the gauge's NWS rating curve where NWPS gives only the stage.
+categories in cfs, read off the gauge's NWS rating curve.
 
 Observations as published: the feeds revise their values, so two logs keep what was first published. `score.py`
 appends to `data/cdec_inflow_log/<station>.csv` each day's inflow the first time it appears and each time it

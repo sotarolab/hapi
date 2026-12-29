@@ -48,25 +48,25 @@ def test_nwps_observed_scales_kcfs():
     }
 
 
-def test_alerts_use_nwps_flow_or_the_rating_curve():
+def test_alerts_read_flows_off_the_rating_curve():
     gauge = {
         "flood": {
             "categories": {
-                "major": {"stage": 40, "flow": -9999},
+                "major": {"stage": 40, "flow": 99000},
                 "moderate": {"stage": 35, "flow": 50000},
                 "minor": {"stage": 33.5, "flow": -9999},
                 "action": {"stage": -9999, "flow": -9999},
             }
         }
     }
-    assert live.alerts(gauge, RATING) == [
+    assert live.alerts(gauge, RATING) == [  # the curve's flows: NWPS's 50,000 and 99,000 are not used
         {"label": "Minor", "ft": 33.5, "cfs": 49200},
         {"label": "Moderate", "ft": 35, "cfs": 53400},
         {"label": "Major", "ft": 40, "cfs": 68000},
     ]
-    assert live.rating_flow(RATING, 60) is None and live.alerts({"flood": None}, RATING) == []
-    full = {"flood": {"categories": {"minor": {"stage": 32, "flow": 45000}, "action": {"stage": 29, "flow": 37700}}}}
-    assert [a["cfs"] for a in live.alerts(full, [])] == [37700, 45000]  # every flow given: NWPS's own numbers
+    high = {"flood": {"categories": {"major": {"stage": 60, "flow": 90000}}}}
+    assert live.alerts(high, RATING) == [{"label": "Major", "ft": 60, "cfs": None}]  # above the curve's top
+    assert live.alerts({"flood": None}, RATING) == []
 
 
 def test_gauge_record_appends_and_never_shrinks(tmp_path):
