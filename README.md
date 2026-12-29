@@ -2,6 +2,8 @@
 
 Live at https://sotarolab.github.io/hapi/. How it fits together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+[![provenance](https://github.com/sotarolab/hapi/actions/workflows/provenance.yml/badge.svg)](https://github.com/sotarolab/hapi/actions/workflows/provenance.yml)
+
 A public, timestamped record of river-flow and reservoir-inflow forecasts for California,
 scored against the official forecasts.
 
@@ -58,6 +60,14 @@ Observations as published: the feeds revise their values, so two logs keep what 
 appends to `data/cdec_inflow_log/<station>.csv` each day's inflow the first time it appears and each time it
 changes (`date,cfs,seen`), and `live.py` does the same for the gauges' observed flow and stage in
 `data/gauge_obs/<gauge>/<day>.csv` (`time,cfs,stage_ft,seen`). Rows are only added.
+
+Provenance: `provenance.py` checks the record's two rules from the commit history of the `data` branch, and
+`.github/workflows/provenance.yml` runs it once a day. Never revise: a forecast file is added once and not changed.
+Before the outcome: a model forecast is committed before the first time it predicts. On 2026-12-29 the history
+held 17,035 official forecast files, none changed after it was added, and 3,372 model forecast files, none
+committed at or after the first time it predicts. 21 model files were changed once: the 2026-11-18 issue of the
+two daily products, issued at 04:26Z and again at 16:17Z, before its first forecast day. They are listed in the
+script and stay scored.
 
 Step 3: `site.py` digests the archive into `data/site/` (points, the newest fans, the scorecards, the weather
 panel) and `app/` is the page that reads it: a map of the points with radar and satellite overlays, each point's
