@@ -28,6 +28,7 @@ CDEC = (
     "&dur_code=D&Start=1980-10-01&End={end:%Y-%m-%d}"
 )
 LEADS = range(1, 15)
+LEVELS = (0.05, 0.25, 0.5, 0.75, 0.95)  # the quantiles every product is scored on (quantile_score)
 MIN_CLIM_YEARS = 10
 
 
@@ -95,26 +96,32 @@ def read_hefs(path: Path) -> dict[date, list[float]]:
     return rows
 
 
-def read_quantiles(path: Path) -> tuple[dict[date, list[float]], tuple[int, int] | None]:
-    """{day: quantile values in cfs} from a model forecast CSV (date, lead, q05, q25, ...), and where its q05
-    and q95 columns sit among the quantiles: the edges of its 90% band."""
+def read_quantiles(path: Path) -> tuple[dict[date, list[float]], tuple[int, int] | None, list[int] | None]:
+    """{day: quantile values in cfs} from a model forecast CSV (date, lead, q05, q25, ...), where its q05
+    and q95 columns sit among the quantiles (the edges of its 90% band), and where the five quantiles of LEVELS
+    sit; each is None when the file does not have them."""
     with path.open() as f:
         rows = list(csv.reader(f))
     names = rows[0][2:]
     # shortcut: a file without q05 and q95 has no 90% band and is scored by position, like an ensemble;
     # make the contract require both if a model ever issues another grid.
     band = (names.index("q05"), names.index("q95")) if {"q05", "q95"} <= set(names) else None
-    return {date.fromisoformat(r[0]): [float(x) for x in r[2:]] for r in rows[1:]}, band
+    wanted = [f"q{round(100 * level):02d}" for level in LEVELS]
+    five = [names.index(q) for q in wanted] if set(wanted) <= set(names) else None
+    return {date.fromisoformat(r[0]): [float(x) for x in r[2:]] for r in rows[1:]}, band, five
 
 
-def forecasts(out: Path, lid: str) -> list[tuple[str, date, dict[date, list[float]], tuple[int, int] | None]]:
-    """(product, issue day, {day: members}, band) for every archived forecast of lid; one per product and issue
-    day. `band` is where a model's q05 and q95 sit among its sorted quantiles, None for an ensemble."""
+def forecasts(out: Path, lid: str) -> list[tuple[str, date, dict[date, list[float]], tuple[int, int] | None, dict]]:
+    """(product, issue day, {day: members}, band, {day: the five quantiles of LEVELS}) for every archived
+    forecast of lid; one per product and issue day. `band` is where a model's q05 and q95 sit among its sorted
+    quantiles, None for an ensemble. The five quantiles are an ensemble's percentiles or a model's own columns,
+    and an empty dict for a model file without all five."""
     latest = {}  # the newest archived HEFS file per issue day wins
     for p in sorted((out / "hefs_daily" / lid).glob("*.gz")):
         fc = read_hefs(p)
         if fc:  # a file of missing values holds no forecast
-            latest[("hefs", min(fc) + timedelta(days=1))] = (fc, None)  # the first row is the day before the issue
+            # the first row is the day before the issue
+            latest[("hefs", min(fc) + timedelta(days=1))] = (fc, None, {d: percentiles(m) for d, m in fc.items()})
     for p in sorted((out / "forecasts").glob(f"*/{lid}/*.csv")):
         if "T" in p.stem:  # an hourly forecast: drawn by site.py, not scored yet
             continue
@@ -122,8 +129,13 @@ def forecasts(out: Path, lid: str) -> list[tuple[str, date, dict[date, list[floa
         if errors:  # a file that breaks the contract is left out of the record, and said
             print(f"BAD FORECAST {p.relative_to(out)}: {errors[0]}", file=sys.stderr)
             continue
-        latest[(p.parent.parent.name, date.fromisoformat(p.stem))] = read_quantiles(p)
-    return [(product, issue, fc, band) for (product, issue), (fc, band) in latest.items()]
+        fc, band, five = read_quantiles(p)
+        latest[(p.parent.parent.name, date.fromisoformat(p.stem))] = (
+            fc,
+            band,
+            {d: [m[i] for i in five] for d, m in fc.items()} if five else {},
+        )
+    return [(product, issue, *found) for (product, issue), found in latest.items()]
 
 
 def crps(members: list[float], y: float) -> float:
@@ -133,6 +145,19 @@ def crps(members: list[float], y: float) -> float:
     n = len(xs)
     spread = 2 * sum((2 * i - n - 1) * x for i, x in enumerate(xs, 1)) / (n * n)
     return sum(abs(x - y) for x in xs) / n - 0.5 * spread * n / max(n - 1, 1)
+
+
+def percentiles(members: list[float], qs=LEVELS) -> list[float]:
+    m = sorted(members)
+    return [m[round(q * (len(m) - 1))] for q in qs]
+
+
+def quantile_score(quantiles: list[float], y: float, levels=LEVELS) -> float:
+    """Twice the mean pinball loss of the quantiles at `levels`, in the forecast's units: a proper score, as
+    each level's pinball loss is (Gneiting and Raftery 2007, section 6). It is the one measure every product
+    gets, an ensemble through its percentiles and a model through its own quantiles; `crps` treats a model's
+    quantiles as equally likely members, which they are not. A single value scores its absolute error."""
+    return 2 * sum((y - q) * t if y >= q else (q - y) * (1 - t) for q, t in zip(quantiles, levels)) / len(levels)
 
 
 def score(out: Path) -> list[dict]:
@@ -146,7 +171,7 @@ def score(out: Path) -> list[dict]:
         for d, v in obs.items():
             if v >= 0:
                 by_doy[(d.month, d.day)].append((d.year, v))
-        for product, issue, fc, band in forecasts(out, lid):
+        for product, issue, fc, band, five in forecasts(out, lid):
             last = obs.get(issue - timedelta(days=1))  # the newest complete day when the run was issued
             for lead in LEADS:
                 day = issue + timedelta(days=lead)
@@ -167,6 +192,8 @@ def score(out: Path) -> list[dict]:
                         "crps_persistence": round(abs(last - y), 1),
                         "crps_climatology": round(crps(clim, y), 1),
                         "in90": int(m[lo] <= y <= m[hi]),
+                        "qs": round(quantile_score(five[day], y), 1) if day in five else "",
+                        "qs_climatology": round(quantile_score(percentiles(clim), y), 1),
                     }
                 )
     return rows
@@ -179,6 +206,7 @@ def main(out: Path) -> int:
     path = out / "scores" / "inflow_daily.csv"
     path.parent.mkdir(parents=True, exist_ok=True)
     cols = ["product", "lid", "issue", "lead", "obs_cfs", "crps", "crps_persistence", "crps_climatology", "in90"]
+    cols += ["qs", "qs_climatology"]
     with path.open("w", newline="") as f:
         w = csv.DictWriter(f, cols)
         w.writeheader()

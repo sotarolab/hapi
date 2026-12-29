@@ -18,6 +18,15 @@ def test_crps_matches_pairwise_formula():
     assert score.crps([1200.0], y) == 300.0  # one member: plain absolute error
 
 
+def test_quantile_score_by_hand():
+    # pinball losses 0.125, 0.375, 0.25, 0.125, 0.075: their mean is 0.19
+    assert abs(score.quantile_score([1, 2, 3, 4, 5], 3.5) - 0.38) < 1e-9
+
+
+def test_a_single_value_scores_its_absolute_error():
+    assert abs(score.quantile_score([10] * 5, 14) - 4) < 1e-9 and abs(score.quantile_score([10] * 5, 7) - 3) < 1e-9
+
+
 def test_read_hefs_keys_a_row_by_the_day_before_its_stamp(tmp_path):
     p = tmp_path / "x.gz"
     p.write_bytes(gzip.compress(b"GMT,FOLC1\n,SQME\n2026-11-14 12:00:00,0.5\n2026-11-15 12:00:00,1.5\n"))
@@ -32,7 +41,7 @@ def test_missing_marker_is_not_a_forecast(tmp_path):
     fc = score.read_hefs(d / "20261114T123000Z.gz")
     assert fc == {date(2026, 11, 13): [500.0, 500.0], date(2026, 11, 14): [1500.0]}  # the marker and its day are gone
     (d / "20261115T123000Z.gz").write_bytes(gzip.compress(b"GMT,FOLC1\n,SQME\n2026-11-15 12:00:00,-999\n"))
-    issues = [issue for _, issue, _, _ in score.forecasts(tmp_path, "FOLC1")]
+    issues = [issue for _, issue, *_ in score.forecasts(tmp_path, "FOLC1")]
     assert issues == [date(2026, 11, 14)]  # the file with no analysis is left out whole
 
 
@@ -97,6 +106,16 @@ def test_model_band_is_q05_to_q95(tmp_path):
     )
     [row] = [r for r in score.score(tmp_path) if r["product"] == "seven_v1"]
     assert row["in90"] == 0
+
+
+def test_an_ensemble_and_its_quantiles_score_the_same(tmp_path):
+    test_score_one_forecast_day(tmp_path)  # the HEFS members run 900 to 1,100 cfs in steps of 10
+    d = tmp_path / "forecasts" / "five_v1" / "FOLC1"
+    d.mkdir(parents=True)
+    (d / "2026-11-14.csv").write_text("date,lead,q05,q25,q50,q75,q95\n2026-11-15,1,910,950,1000,1050,1090\n")
+    qs = {r["product"]: r["qs"] for r in score.score(tmp_path)}
+    assert qs["hefs"] == qs["five_v1"] == round(score.quantile_score([910, 950, 1000, 1050, 1090], 1000), 1) > 0
+    assert qs["embalse_v1"] == ""  # q05, q50 and q95 only: no quantile score
 
 
 def test_score_skips_bad_file_and_keeps_good_ones(tmp_path, capsys):
