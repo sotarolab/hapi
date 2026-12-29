@@ -1,0 +1,33 @@
+name: provenance
+
+# Once a day: the two rules of the record, never revise and before the outcome, checked from the commit
+# history of the `data` branch. It reads the history only and writes nothing. It also runs on a pull request
+# that changes the check itself.
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  pull_request:
+    paths: ['provenance.py', 'contract.py', '.github/workflows/provenance.yml']
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  provenance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      # The whole history without file contents, and only the scores folder on disk: `git log` needs no more.
+      - uses: actions/checkout@v7
+        with:
+          ref: data
+          path: data-branch
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: data/scores
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - run: python provenance.py data-branch

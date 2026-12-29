@@ -33,3 +33,8 @@ def test_the_step_limits_fit_inside_the_job():
 def test_a_rejected_push_is_tried_again_after_a_rebase():
     commit = step("name: Commit new files")
     assert commit.count("git push") == 3 and commit.count("git pull --rebase") == 2
+
+
+def test_the_provenance_job_cannot_write():
+    text = (Path(__file__).parent.parent / ".github" / "workflows" / "provenance.yml").read_text()
+    assert "contents: read" in text and "contents: write" not in text and "git push" not in text
