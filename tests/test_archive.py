@@ -1,6 +1,7 @@
 import gzip
 import json
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -21,6 +22,23 @@ def test_save_skips_unchanged_and_keeps_changed(tmp_path):
 def test_sources_cover_every_point_once_per_product():
     s = archive.sources()
     assert len(s) == len(set(s)) == len(archive.INFLOW) + 5 * len(archive.FLOOD)
+
+
+def test_slow_sources_are_fetched_side_by_side(tmp_path, monkeypatch):
+    names = [f"P{i:02d}" for i in range(16)]
+    monkeypatch.setattr(archive, "sources", lambda: [(n, "nwps_forecast", f"http://x/{n}") for n in names])
+
+    def slow(url, timeout):
+        time.sleep(0.2)
+        return json.dumps({"url": url}).encode()
+
+    monkeypatch.setattr(archive, "fetch", slow)
+    start = time.monotonic()
+    assert archive.main(tmp_path) == 0
+    assert time.monotonic() - start < 1.6  # one by one they take 3.2 s
+    for n in names:  # each point's file holds its own source's answer
+        (saved,) = (tmp_path / "nwps_forecast" / n).glob("*.gz")
+        assert json.loads(gzip.decompress(saved.read_bytes())) == {"url": f"http://x/{n}"}
 
 
 def test_every_flood_gauge_has_its_nwm_reach_and_a_real_answer_is_a_json_payload():

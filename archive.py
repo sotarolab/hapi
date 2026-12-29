@@ -13,6 +13,7 @@ import http.client
 import json
 import sys
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -55,10 +56,10 @@ def sources() -> list[tuple[str, str, str]]:
     return out
 
 
-def fetch(url: str) -> bytes | None:
+def fetch(url: str, timeout: float = 60) -> bytes | None:
     req = urllib.request.Request(url, headers={"User-Agent": "hapi-archiver"})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.read()
     except (OSError, http.client.HTTPException) as e:  # URLError, timeouts and dropped connections alike
         print(f"FAILED {url}: {e}", file=sys.stderr)
@@ -88,16 +89,19 @@ def forecast_only(body: bytes) -> bytes:
 def main(out: Path) -> int:
     now = datetime.now(UTC)
     saved = failed = 0
-    for lid, product, url in sources():
-        body = fetch(url)
-        # CNRFC answers a missing file with an HTML page, so check the payload, not just the status.
-        if body is None or not (body.startswith(b"GMT") if product.startswith("hefs") else body[:1] == b"{"):
-            failed += 1
-            print(f"BAD PAYLOAD {lid} {product}", file=sys.stderr)
-            continue
-        if product.startswith("nwm_"):
-            body = forecast_only(body)
-        saved += save(out, lid, product, body, now) is not None
+    # Eight at a time, 20 s each: a silent source costs minutes, not the hour. On 2026-12-15 CNRFC timed out
+    # on every file, one by one at 60 s, and 14 runs in a row hit the job's limit with nothing committed.
+    # Each answer is saved as it arrives, so a run stopped by its time limit keeps what it had.
+    with ThreadPoolExecutor(8) as pool:
+        for (lid, product, _), body in zip(sources(), pool.map(lambda source: fetch(source[2], 20), sources())):
+            # CNRFC answers a missing file with an HTML page, so check the payload, not just the status.
+            if body is None or not (body.startswith(b"GMT") if product.startswith("hefs") else body[:1] == b"{"):
+                failed += 1
+                print(f"BAD PAYLOAD {lid} {product}", file=sys.stderr)
+                continue
+            if product.startswith("nwm_"):
+                body = forecast_only(body)
+            saved += save(out, lid, product, body, now) is not None
     print(f"{now:%Y-%m-%dT%H:%MZ} saved {saved} new, {failed} failed, of {len(sources())}")
     return 1 if failed > len(sources()) // 2 else 0  # fail loudly only when the source is broadly down
 

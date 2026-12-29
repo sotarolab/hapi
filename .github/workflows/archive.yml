@@ -17,7 +17,7 @@ permissions:
 jobs:
   archive:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25  # above the sum of the step limits below, so a slow step never cancels the commit
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
@@ -28,6 +28,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: python archive.py data-branch/data
+        timeout-minutes: 6  # every source silent takes under 4; what was saved by then is still committed
       - run: python weather.py data-branch/data
         timeout-minutes: 5  # a stalled Open-Meteo hour loses the weather, not the archive, flow and site below
         continue-on-error: true
@@ -35,7 +36,9 @@ jobs:
         timeout-minutes: 3  # a slow NOAA hour loses the new IVT field, not the rest of the run
         continue-on-error: true
       - run: python score.py data-branch/data
+        timeout-minutes: 4
       - run: python live.py data-branch/data
+        timeout-minutes: 4
         continue-on-error: true  # one point CDEC or the NWS did not answer for loses that point's hour, nothing else
       # The page data and the commit do not wait on the steps above: what was archived this hour is kept even
       # when a later script fails, and the run still ends red.
@@ -49,4 +52,5 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data
           git diff --cached --quiet || git commit -q -m "archive $(date -u +%Y-%m-%dT%H:%MZ)"
-          git push
+          # The model job pushes to this branch too: a rejected push is tried again on top of its commit.
+          git push || { git pull --rebase && git push; } || { git pull --rebase && git push; }
