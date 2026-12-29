@@ -25,9 +25,9 @@ INFLOW = {
     "NDPC1": "DNP", "NMSC1": "NML", "FRAC1": "MIL", "CEGC1": "CLE", "EXQC1": "EXC", "ISAC1": "ISB",
     "TMDC1": "TRM", "SCSC1": "SCC", "HETC1": None, "INVC1": "INV", "CMPC1": None,
 }
-# River gauges with NWS flood categories (North Coast plus Cosumnes).
+# River gauges with NWS flood categories: North Coast, Cosumnes, and the rivers north and east of Los Angeles.
 FLOOD = ["HOPC1", "HEAC1", "GUEC1", "NVRC1", "FTSC1", "SCOC1", "LEGC1", "BRGC1", "ARCC1", "ORIC1",
-         "FTDC1", "MHBC1"]
+         "FTDC1", "MHBC1", "VRVC1", "SCPC1", "VCAC1", "SESC1", "MVVC1"]
 # fmt: on
 
 HEFS = "https://www.cnrfc.noaa.gov/csv/{lid}_hefs_csv_{step}.csv"
@@ -39,6 +39,7 @@ NWM = "https://api.water.noaa.gov/nwps/v1/reaches/{reach}/streamflow?series={ser
 NWM_REACH = {
     "HOPC1": 8269119, "HEAC1": 8272379, "GUEC1": 8273703, "NVRC1": 2665613, "FTSC1": 2706571, "SCOC1": 2704735,
     "LEGC1": 8287256, "BRGC1": 2705477, "ARCC1": 8316811, "ORIC1": 8315607, "FTDC1": 22227058, "MHBC1": 20192498,
+    "VRVC1": 948070372, "SCPC1": 17575785, "VCAC1": 17573709, "SESC1": 17574345, "MVVC1": 948090919,
 }
 # fmt: on
 

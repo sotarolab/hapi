@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import archive
+import points
 
 
 def test_save_skips_unchanged_and_keeps_changed(tmp_path):
@@ -47,6 +48,11 @@ def test_every_flood_gauge_has_its_nwm_reach_and_a_real_answer_is_a_json_payload
     assert len(nwm) == 2 * len(archive.FLOOD) and all("series=" in url for _, url in nwm)
     body = (Path(__file__).parent / "fixtures" / "nwm_short_range_8273703.json").read_bytes()  # NWPS, 2026-11-19
     assert body[:1] == b"{" and b'"shortRange"' in body  # the check main() applies to every JSON product
+
+
+def test_the_page_and_the_archive_list_the_same_gauges():
+    assert set(points.GAUGES) == set(archive.FLOOD)
+    assert {"VRVC1", "SCPC1", "VCAC1", "SESC1", "MVVC1"} <= set(archive.FLOOD)  # north and east of Los Angeles
 
 
 def test_an_nwm_answer_is_saved_without_its_reach_block():

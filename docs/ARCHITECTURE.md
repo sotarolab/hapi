@@ -78,12 +78,12 @@ so a rejected push is tried twice more after a rebase.
 
 ```mermaid
 flowchart TB
-  CNRFC["CNRFC HEFS ensembles<br/>daily for 27 points, hourly for the 12 gauges"] --> archive["archive.py"]
-  NWPSF["NWPS official stage and flow forecast<br/>12 gauges"] --> archive
+  CNRFC["CNRFC HEFS ensembles<br/>daily for 34 points, hourly for the 17 gauges"] --> archive["archive.py"]
+  NWPSF["NWPS official stage and flow forecast<br/>17 gauges"] --> archive
   OM["Open-Meteo: GFS, ECMWF, ICON, NBM<br/>precip, freezing level, GFS pressure levels for IVT"] --> weather["weather.py"]
   CDECD["CDEC sensor 76, daily<br/>11 scored reservoirs"] --> score["score.py"]
   CDECH["CDEC sensor 76, hourly<br/>15 reservoirs"] --> live["live.py"]
-  NWPSO["NWPS observed series, gauge metadata, rating curve<br/>12 gauges"] --> live
+  NWPSO["NWPS observed series, gauge metadata, rating curve<br/>17 gauges"] --> live
   CAUDAL["caudal forecasts<br/>quantile CSV per issue"] --> score
   archive --> score
   archive --> site["site.py"]
@@ -128,7 +128,7 @@ pane, for instance, draws whatever tiles and series `site.py` wrote, with their 
 
 | Piece | Holds |
 |---|---|
-| `points.py` | The 15 reservoirs and 12 gauges: names, coordinates, USGS ids |
+| `points.py` | The 15 reservoirs and 17 gauges: names, coordinates, USGS ids |
 | `archive.py` | Feeds and the fetch and save helpers the other scripts share; CDEC station per reservoir |
 | `weather.py` | Open-Meteo fetch, IVT from the pressure levels, the derived file |
 | `ivt_field.py` | NOAA's GRIB filter for GFS, a decoder for simple-packed GRIB2, the IVT field per forecast cycle |
@@ -181,8 +181,10 @@ it predicts; a hindcast has no such proof. The hindcast folder is ignored by git
   fifteen on 2026-11-16), and treats zero hours as missing, which is what CDEC writes when a component
   sensor is down. Even there the mean runs up to about 15% off CDEC's daily value.
 - **Flood categories are stages.** They are drawn in feet in a gauge's stage view. For the text that says
-  which category a flow reaches, NWPS gives category flows for 3 of the 12 gauges; the rest are read off the
-  gauge's NWS rating curve, and a category above the curve's top has no flow.
+  which category a flow reaches, NWPS gives category flows for 8 of the 17 gauges; the rest are read off the
+  gauge's NWS rating curve, and a category above the curve's top has no flow. The flows and the stages can
+  disagree: at SCPC1 on 2026-12-29 the official forecast peaked at 14.11 ft, above the moderate stage of 14 ft,
+  with a flow of 10,600 cfs, under the minor flow of 12,000.
 - **Site address.** The page is served under the repository name, so a rename changes it.
 
 ## Not built yet
