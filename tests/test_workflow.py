@@ -20,3 +20,16 @@ def test_a_failed_feed_does_not_stop_the_hourly_run():
     assert "if: ${{ !cancelled() }}" in step("run: python site.py")
     commit = step("name: Commit new files")
     assert "if: ${{ !cancelled() }}" in commit and re.search(r"git add data\n", commit) and "git push" in commit
+
+
+def test_the_step_limits_fit_inside_the_job():
+    limit = lambda text: int(re.findall(r"timeout-minutes: (\d+)", text)[0])
+    scripts = ("archive.py", "weather.py", "ivt_field.py", "score.py", "live.py")
+    steps = [step(f"run: python {script}") for script in scripts]
+    assert all("timeout-minutes" in s for s in steps)
+    assert sum(limit(s) for s in steps) < limit(WORKFLOW[WORKFLOW.index("runs-on") :])  # the commit gets its turn
+
+
+def test_a_rejected_push_is_tried_again_after_a_rebase():
+    commit = step("name: Commit new files")
+    assert commit.count("git push") == 3 and commit.count("git pull --rebase") == 2
