@@ -6,7 +6,7 @@ A public, timestamped record of river-flow and reservoir-inflow forecasts for Ca
 scored against the official forecasts.
 
 Step 1: `archive.py` saves the official products as they are issued:
-the CNRFC HEFS ensembles (17 reservoir inflow points, 12 flood gauges), the NWS official
+the CNRFC HEFS ensembles (17 reservoir inflow points, 17 flood gauges), the NWS official
 forecast for the flood gauges, and the National Water Model's short-range and medium-range forecasts at
 each gauge's river reach. The hourly workflow runs it and commits to the `data` branch.
 

@@ -18,7 +18,7 @@ def test_build_writes_index_and_point_files(tmp_path):
     make_fixture(tmp_path)
     idx = site.build(tmp_path, datetime(2026, 11, 15, tzinfo=UTC))
     assert idx["record_start"] == "20261114" and idx["archive_days"] == 1
-    assert {p["kind"] for p in idx["points"]} == {"reservoir", "gauge"} and len(idx["points"]) == 15 + 12
+    assert {p["kind"] for p in idx["points"]} == {"reservoir", "gauge"} and len(idx["points"]) == 15 + 17
     fol = json.loads((tmp_path / "site" / "points" / "FOLC1.json").read_text())
     # issued 2026-11-14: the fan starts on the issue day, and its second day is lead 1, the row stamped 2026-11-16
     assert fol["hefs"]["dates"] == ["2026-11-14", "2026-11-15"] and fol["hefs"]["p50"] == [700, 1000]

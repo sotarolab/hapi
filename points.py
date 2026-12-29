@@ -26,5 +26,10 @@ GAUGES = {
     "ORIC1": ("Redwood Creek near Orick", 41.299, -124.051, "11482500"),
     "FTDC1": ("Smith River at Dr Fine Bridge", 41.881, -124.136, "11532650"),
     "MHBC1": ("Cosumnes River at Michigan Bar", 38.500, -121.045, "11335000"),
+    "VRVC1": ("Ventura River at Foster Park", 34.352, -119.308, "11118500"),
+    "SCPC1": ("Santa Clara River near Piru", 34.404, -118.738, "11109000"),
+    "VCAC1": ("Santa Clara River at Victoria Avenue", 34.235, -119.216, ""),  # the NWS lists no USGS id
+    "SESC1": ("Sespe Creek near Fillmore", 34.442, -118.927, "11113000"),
+    "MVVC1": ("Mojave River near Victorville", 34.573, -117.320, "10261500"),
 }
 # fmt: on
