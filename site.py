@@ -19,7 +19,7 @@ from ar_scale import IVT_AR_THRESHOLD, classify_ar
 from contract import check_forecast, read_manifest
 from ivt_field import load as load_ivt
 from points import GAUGES, RESERVOIRS
-from score import LEADS, NOISY, SCORED, read_hefs, read_obs
+from score import LEADS, NOISY, SCORED, percentiles, read_hefs, read_obs
 
 MIN_PAIRS = 20  # a scorecard cell with fewer forecast-days is shown but flagged thin
 OBS_DAYS = 120
@@ -44,11 +44,6 @@ WEATHER_COLOURS = {
     "ICON": "--warn",
     "NBM": "--official",
 }  # tokens in app/src/index.css
-
-
-def percentiles(members: list[float], qs=(0.05, 0.25, 0.5, 0.75, 0.95)) -> list[float]:
-    m = sorted(members)
-    return [m[round(q * (len(m) - 1))] for q in qs]
 
 
 def newest(d: Path, suffix: str) -> Path | None:
