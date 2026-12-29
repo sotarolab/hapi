@@ -67,10 +67,12 @@ sequenceDiagram
   Note over A,D: one commit per run; a run that changes nothing commits nothing
 ```
 
-The weather step has its own five-minute timeout and continues on error, so a stalled Open-Meteo hour loses
+The archive step fetches eight sources at a time, 20 seconds each, and has six minutes; what it saved by then
+is kept. The weather step has its own five-minute timeout and continues on error, so a stalled Open-Meteo hour loses
 only the weather. The IVT field step has three minutes and the same rule, and so does the live step: a point
 CDEC or the NWS does not answer for loses that point's hour. The page data and the commit run whenever the
-run was not cancelled, so what was archived in an hour is committed even when a later script fails.
+run was not cancelled, so what was archived in an hour is committed even when a later script fails. The model job pushes to the same branch,
+so a rejected push is tried twice more after a rebase.
 
 ## Where the data comes from
 
