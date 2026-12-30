@@ -74,8 +74,8 @@ script and stay scored.
 
 Step 3: `site.py` digests the archive into `data/site/` (points, the newest fans, the scorecards, the weather
 panel) and `app/` is the page that reads it: a map of the points with radar and satellite overlays, each point's
-observed inflow with the HEFS fan, the model fans and the NWS official forecast, its weather and AR scale,
-satellite and radar loops, and a Lab tab with the record and the scorecards. Every number, label and unit on the
+observed inflow with the HEFS fan, the model fans and the NWS official forecast, at a gauge the chance of flood
+from the HEFS members and the flood categories, its weather and AR scale, satellite and radar loops, and a Lab tab with the record and the scorecards. Every number, label and unit on the
 weather panel is written by `site.py`; the page only draws it. It is static (Vite + React, Leaflet, uPlot),
 deployed to GitHub Pages by `.github/workflows/pages.yml`, and reads the data branch directly.
 

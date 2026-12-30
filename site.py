@@ -18,6 +18,7 @@ from pathlib import Path
 from ar_scale import IVT_AR_THRESHOLD, classify_ar
 from contract import check_forecast, read_manifest
 from ivt_field import load as load_ivt
+from live import CATEGORIES
 from points import GAUGES, RESERVOIRS
 from score import LEADS, NOISY, SCORED, percentiles, read_hefs, read_obs
 
@@ -34,6 +35,10 @@ STALE_HOURS_HOURLY = 6
 TRACE_LEADS = [(1, "1 h ahead"), (6, "6 h ahead"), (24, "24 h ahead")]
 TRACE_HOURS = 7 * 24
 QUANTILES = ["q05", "q25", "q50", "q75", "q95"]
+# The chance of flood counts the next five days of a HEFS file that runs thirty: about the span of the NWS
+# official forecast beside it (111 hours on 2026-12-29), so the two describe the same storm. It counts from
+# the build time, not the file's: a new file comes once or twice a day, and an hour already past is no chance.
+FLOOD_DAYS = 5
 # The colour steps of the IVT map: the peak-IVT thresholds of the AR scale (ar_scale.py), from the floor of AR
 # conditions up. Below the first step the map shows nothing.
 IVT_STEPS = [(250, "#3f73d8"), (500, "#35b3a0"), (750, "#f1c642"), (1000, "#f08a3c"), (1250, "#e2457c")]
@@ -98,6 +103,50 @@ def models_latest(out: Path, lid: str, now: datetime) -> dict:
     return models
 
 
+def read_hefs_hourly(p: Path) -> tuple[datetime, list[tuple[datetime, list[float | None]]]]:
+    """(when hapi archived the file, [(hour, its members in cfs)]). A member CNRFC wrote as -999 is None."""
+    rows = []
+    for line in gzip.decompress(p.read_bytes()).decode().splitlines()[2:]:  # 2 header rows
+        f = line.split(",")
+        t = datetime.strptime(f[0], "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
+        rows.append((t, [float(x) * 1000 if x and float(x) != -999 else None for x in f[1:]]))  # kcfs -> cfs
+    return datetime.strptime(p.stem, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC), rows
+
+
+def flood_chance(out: Path, lid: str, alerts: list[dict], now: datetime) -> dict | None:
+    """How likely each flood category is at a gauge, from its newest hourly HEFS file: the share of members whose
+    peak, in the FLOOD_DAYS days after `now`, reaches the category's flow. Returned as one
+    tile in the weather tiles' shape, about the minor category (the lowest the gauge has, without one), and
+    that category's share as `chance`. None with no file, no hour ahead or no category that has a flow."""
+    p = newest(out / "hefs_hourly" / lid, ".gz")
+    levels = [a for a in alerts if a.get("cfs") is not None]
+    if p is None or not levels:
+        return None
+    known, hours = read_hefs_hourly(p)
+    until = now + timedelta(days=FLOOD_DAYS)
+    ahead = [(t, values) for t, values in hours if now <= t <= until and any(v is not None for v in values)]
+    traces = [[v for v in member if v is not None] for member in zip(*(values for _, values in ahead))]
+    peaks = [max(trace) for trace in traces if trace]
+    if not peaks:
+        return None
+    counts = {a["label"]: sum(peak >= a["cfs"] for peak in peaks) for a in levels}
+    main = "Minor" if "Minor" in counts else levels[0]["label"]
+    half = lambda label: 2 * counts.get(label, 0) >= len(peaks)
+    stamp = lambda t: f"{t:%b} {t.day} {t:%HZ}"
+    return {
+        "chance": counts[main] / len(peaks),
+        "tiles": [
+            {
+                "label": f"Chance of {main.lower()} {'stage' if main == 'Action' else 'flood'}",
+                "value": f"{counts[main] / len(peaks):.0%}",
+                "note": f"HEFS hourly archived {stamp(known)}, members that reach each category by {stamp(ahead[-1][0])}: "
+                + " · ".join(f"{label.lower()} {n} of {len(peaks)}" for label, n in counts.items()),
+                "flag": "danger" if half("Moderate") else "warn" if half("Minor") else None,
+            }
+        ],
+    }
+
+
 def past_forecasts(out: Path, lid: str, now: datetime) -> dict | None:
     """What each product said about the hours already past, for a gauge: at each of the last TRACE_HOURS hours,
     and for each lead of TRACE_LEADS, the 5 to 95% quantiles of the newest forecast made at least that many
@@ -113,12 +162,10 @@ def past_forecasts(out: Path, lid: str, now: datetime) -> dict | None:
                     fans.setdefault(product, {}).setdefault(lead, {})[t] = qs  # files come oldest first: newest wins
 
     for p in sorted((out / "hefs_hourly" / lid).glob("*.gz")) if (out / "hefs_hourly" / lid).is_dir() else []:
-        known = datetime.strptime(p.stem, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+        known, hours = read_hefs_hourly(p)
         rows = []
-        for line in gzip.decompress(p.read_bytes()).decode().splitlines()[2:]:
-            f = line.split(",")
-            t = datetime.strptime(f[0], "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
-            members = [float(x) * 1000 for x in f[1:] if x and float(x) != -999]  # kcfs -> cfs; -999 is missing
+        for t, values in hours:
+            members = [v for v in values if v is not None]
             if members and start <= t <= now and t - known >= timedelta(hours=TRACE_LEADS[0][0]):
                 rows.append((t, percentiles(members)))
         keep("HEFS", known, rows)
@@ -425,6 +472,9 @@ def build(out: Path, now: datetime) -> dict:
     (site / "points").mkdir(parents=True, exist_ok=True)
     points = []
     archive_days = set()
+    # per gauge: (the highest flood category the official stage forecast still reaches, its chance of flood)
+    nearness = {}
+    hour = f"{now:%Y-%m-%dT%H:%M:%SZ}"  # how the official forecast writes its hours
     for lid, (name, lat, lon) in RESERVOIRS.items():
         files = list((out / "hefs_daily" / lid).glob("*.gz")) if (out / "hefs_daily" / lid).is_dir() else []
         archive_days |= {p.stem[:8] for p in files}
@@ -470,6 +520,13 @@ def build(out: Path, now: datetime) -> dict:
         }
         points.append(point)
         live = live_latest(out, lid) or {}
+        alerts = live.get("alerts", [])
+        official = official_latest(out, lid)
+        flood = flood_chance(out, lid, alerts, now)
+        stages = zip(official["times"], official["stage_ft"]) if official else []
+        peak = max((v for t, v in stages if v is not None and t >= hour), default=None)  # hours past do not count
+        reached = [CATEGORIES.index(a["label"].lower()) + 1 for a in alerts if peak is not None and peak >= a["ft"]]
+        nearness[lid] = (max(reached, default=0), flood["chance"] if flood else 0)
         (site / "points" / f"{lid}.json").write_text(
             json.dumps(
                 {
@@ -477,14 +534,16 @@ def build(out: Path, now: datetime) -> dict:
                     "obs": [],
                     "hefs": hefs_latest(out, lid),
                     "models": models_latest(out, lid, now),
-                    "official": official_latest(out, lid),
+                    "official": official,
                     "weather": weather_latest(out, lid),
                     "live": {k: v for k, v in live.items() if k != "alerts"} or None,
-                    "alerts": live.get("alerts", []),
+                    "alerts": alerts,
+                    "flood": flood,
                     "past": past_forecasts(out, lid, now),
                 }
             )
         )
+    featured = max(nearness, key=lambda lid: nearness[lid], default=None)
     index = {
         "built": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "record_start": min(archive_days) if archive_days else None,
@@ -492,6 +551,8 @@ def build(out: Path, now: datetime) -> dict:
         "leads": list(LEADS),
         "min_pairs": MIN_PAIRS,
         "points": points,
+        # the gauge the page opens on: the one nearest to flooding, none while every gauge is clear
+        "featured": featured if featured and nearness[featured] > (0, 0) else None,
         "scores": scorecards(out),
     }
     (site / "index.json").write_text(json.dumps(index))

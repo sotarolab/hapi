@@ -113,10 +113,10 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-  IDX["site/index.json<br/>points, record, scorecards"] --> MAP["rail: point picker and map"]
+  IDX["site/index.json<br/>points, record, scorecards,<br/>the gauge nearest to flooding"] --> MAP["rail: point picker and map;<br/>the page opens on that gauge"]
   IDX --> LAB["Lab: the record, scorecard by lead, by point"]
-  PT["site/points/(point).json"] --> TILES["tiles: observed, hourly, HEFS, model, official peak"]
-  PT --> CHART["chart card, flow view: observed daily and hourly,<br/>HEFS fan, model fans, official forecast.<br/>Stage view at a gauge: observed and official stage,<br/>flood categories as dashed levels"]
+  PT["site/points/(point).json"] --> TILES["tiles: observed, hourly, HEFS, model, official peak,<br/>chance of flood at a gauge"]
+  PT --> CHART["chart card, flow view: observed daily and hourly,<br/>HEFS fan, model fans, official forecast,<br/>flood categories at their flow where the chart reaches them.<br/>Stage view at a gauge: observed and official stage,<br/>flood categories as dashed levels"]
   PT --> WX["weather tiles and card: AR scale, precip, freezing level, IVT"]
   PT --> SKY["sky card: one GOES or radar loop at a time<br/>(images straight from NOAA, nothing built)"]
 ```
@@ -180,11 +180,16 @@ it predicts; a hindcast has no such proof. The hindcast folder is ignored by git
   24-hour mean, only at reservoirs whose hourly values over the week vary less than their mean (four of
   fifteen on 2026-11-16), and treats zero hours as missing, which is what CDEC writes when a component
   sensor is down. Even there the mean runs up to about 15% off CDEC's daily value.
-- **Flood categories are stages.** They are drawn in feet in a gauge's stage view. For the text that says
-  which category a flow reaches, each category's flow is read off the gauge's NWS rating curve, the curve that
+- **Flood categories are stages.** They are drawn in feet in a gauge's stage view. For the flow view, the
+  text that says which category a flow reaches and the chance of flood, each category's flow is read off the
+  gauge's NWS rating curve, the curve that
   turns the official stage forecast into flow; a category above the curve's top has no flow. The category
   flows NWPS gives are not used: on 2026-12-29 they differed from the curve by more than 10% at 4 of the 8
   gauges that have them (at SCPC1, 25,000 cfs for the moderate stage, where the curve gives 9,692).
+- **The chance of flood is a count of HEFS members, not a calibrated probability.** It is the share of the
+  newest hourly HEFS file's members that reach a category's flow in the five days after the page was built,
+  about the span of the NWS official forecast; the file itself runs thirty days and a new one comes once or
+  twice a day. It is not scored yet (issue #13), and a gauge whose categories lie above its rating curve has none.
 - **Site address.** The page is served under the repository name, so a rename changes it.
 
 ## Not built yet

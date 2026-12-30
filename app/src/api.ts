@@ -49,6 +49,8 @@ export interface PointData extends Point {
   weather?: Weather | null
   live?: Live | null
   alerts?: Alert[]
+  /** Gauges only: the chance of each flood category from the HEFS members, as a tile site.py worded. */
+  flood?: { tiles: WeatherTile[] } | null
   /** Gauges only; absent in files built before site.py wrote it. */
   past?: Past | null
 }
@@ -70,6 +72,8 @@ export interface Index {
   leads: number[]
   min_pairs: number
   points: Point[]
+  /** The gauge nearest to flooding, where the page opens; null while every gauge is clear. */
+  featured?: string | null
   scores: { by_lead: Cell[]; by_point: Cell[] }
 }
 
