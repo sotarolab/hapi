@@ -1,18 +1,19 @@
 import { useState } from 'react'
-import type { Cell, Index } from '../api'
+import type { Cell, Index, WordedTable } from '../api'
 import { pct, recordDay, skill } from '../lib/skill'
+import { WeatherLegend, WeatherPlot } from './WeatherPane'
 
 const products = (cells: Cell[]) => [...new Set(cells.map((c) => c.product))]
 
-/** The verification: day N of the public record, then every product's CRPS by lead against persistence and
- *  climatology, and the same per point. Cells under the minimum number of forecast-days are shown dimmed. */
+/** The verification: day N of the public record, HEFS against each model on the forecast-days both scored (a
+ *  chart and tables site.py worded), then every product's CRPS by lead against persistence and climatology, and
+ *  the same per point. Cells under the minimum number of forecast-days are shown dimmed. */
 export function LabPane({ index, onPick }: { index: Index; onPick: (lid: string) => void }) {
-  const { by_lead, by_point } = index.scores
+  const { by_lead, by_point, versus = [], retired = [] } = index.scores
   const prods = products(by_lead)
   const [product, setProduct] = useState<string | null>(null)
   const active = product && prods.includes(product) ? product : prods[0] ?? null
   const day = recordDay(index.record_start)
-  const scoredDays = by_lead.filter((c) => c.lead === 1).reduce((s, c) => s + c.n, 0)
   const names = new Map(index.points.map((p) => [p.lid, p.name]))
   return (
     <>
@@ -20,7 +21,7 @@ export function LabPane({ index, onPick }: { index: Index; onPick: (lid: string)
         <div className="panel-h"><h2>The record</h2><span className="stamp">built {index.built}</span></div>
         <p className="headline">
           {day ? `Day ${day} of a public forecast record. ` : 'The record has not started. '}
-          {scoredDays ? `${scoredDays.toLocaleString('en-US')} lead-1 forecast-days scored so far.` : 'No forecast-day has an observation yet; scores appear once the first forecast days pass.'}
+          {index.scores.headline ?? ''}
         </p>
         <div className="tiles">
           <div className="tile"><span className="eyebrow">Record since</span><b className="num">{index.record_start ? `${index.record_start.slice(0, 4)}-${index.record_start.slice(4, 6)}-${index.record_start.slice(6, 8)}` : '–'}</b><p className="note">UTC, first archived ensemble</p></div>
@@ -35,11 +36,24 @@ export function LabPane({ index, onPick }: { index: Index; onPick: (lid: string)
           no product is called best until the leads it leads on clear that count.
         </p>
       </section>
+      {versus.map((v) => (
+        <section className="panel" key={v.product}>
+          <div className="panel-h"><h2>{v.label}</h2></div>
+          <p className="note">{v.note}</p>
+          {v.chart && (
+            <div className="block">
+              <div className="panel-t"><span className="eyebrow">{v.chart.label}, {v.chart.unit}</span><WeatherLegend chart={v.chart} /></div>
+              <WeatherPlot x={v.x} xLabel={v.x_label} chart={v.chart} />
+            </div>
+          )}
+          {v.tables.map((t) => <div className="block" key={t.label}><span className="eyebrow">{t.label}</span><p className="note">{t.note}</p><Worded table={t} onPick={onPick} /></div>)}
+        </section>
+      ))}
       <section className="panel">
         <div className="panel-h">
           <h2>Scorecard by lead</h2>
           {prods.length > 1 && (
-            <div className="seg">{prods.map((p) => <button key={p} className={p === active ? 'on' : ''} onClick={() => setProduct(p)}>{p}</button>)}</div>
+            <div className="seg">{prods.map((p) => <button key={p} className={p === active ? 'on' : ''} onClick={() => setProduct(p)}>{p}{retired.includes(p) ? ' (retired)' : ''}</button>)}</div>
           )}
         </div>
         {active ? <ScoreTable cells={by_lead.filter((c) => c.product === active)} keyCol="lead" keyLabel="Lead (days)" /> : <p className="note">Nothing scored yet.</p>}
@@ -52,6 +66,24 @@ export function LabPane({ index, onPick }: { index: Index; onPick: (lid: string)
         ) : <p className="note">Nothing scored yet.</p>}
       </section>
     </>
+  )
+}
+
+/** A table as site.py worded it: text in the first column, figures to the right. */
+function Worded({ table, onPick }: { table: WordedTable; onPick: (lid: string) => void }) {
+  return (
+    <div className="scroll">
+      <table className="grid">
+        <thead><tr>{table.columns.map((c, i) => <th key={c} className={i ? 'r' : ''}>{c}</th>)}</tr></thead>
+        <tbody>
+          {table.rows.map((r) => (
+            <tr key={r.cells[0]} className={r.thin ? 'thin' : ''}>
+              {r.cells.map((c, i) => <td key={i} className={i ? 'r num' : r.lid ? 'pick' : ''} onClick={!i && r.lid ? () => onPick(r.lid!) : undefined}>{c}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   )
 }
 

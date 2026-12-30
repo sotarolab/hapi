@@ -65,6 +65,10 @@ export interface Cell {
   cov90: number
   thin: boolean
 }
+/** A table site.py worded: the page draws the cells as they are. `lid` makes a row's first cell pick its point. */
+export interface WordedTable { label: string; note: string; columns: string[]; rows: { cells: string[]; thin: boolean; lid: string | null }[] }
+/** HEFS against one model over the forecast-days both scored (site.py, versus); `x` is the chart's axis. */
+export interface Versus { product: string; label: string; note: string; tables: WordedTable[]; x: number[]; x_label: string; chart: WeatherChart | null }
 export interface Index {
   built: string
   record_start: string | null
@@ -74,7 +78,8 @@ export interface Index {
   points: Point[]
   /** The gauge nearest to flooding, where the page opens; null while every gauge is clear. */
   featured?: string | null
-  scores: { by_lead: Cell[]; by_point: Cell[] }
+  /** `versus`, `retired` and `headline` are absent in files built before site.py wrote them. */
+  scores: { by_lead: Cell[]; by_point: Cell[]; versus?: Versus[]; retired?: string[]; headline?: string }
 }
 
 async function getJson<T>(path: string, signal: AbortSignal): Promise<T> {

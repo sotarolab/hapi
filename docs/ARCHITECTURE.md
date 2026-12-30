@@ -114,7 +114,7 @@ flowchart TB
 ```mermaid
 flowchart LR
   IDX["site/index.json<br/>points, record, scorecards,<br/>the gauge nearest to flooding"] --> MAP["rail: point picker and map;<br/>the page opens on that gauge"]
-  IDX --> LAB["Lab: the record, scorecard by lead, by point"]
+  IDX --> LAB["Lab: the record, HEFS against each model<br/>on the forecast-days both scored (chart and tables<br/>worded by site.py), scorecard by lead, by point"]
   PT["site/points/(point).json"] --> TILES["tiles: observed, hourly, HEFS, model, official peak,<br/>chance of flood at a gauge"]
   PT --> CHART["chart card, flow view: observed daily and hourly,<br/>HEFS fan, model fans, official forecast,<br/>flood categories at their flow where the chart reaches them.<br/>Stage view at a gauge: observed and official stage,<br/>flood categories as dashed levels"]
   PT --> WX["weather tiles and card: AR scale, precip, freezing level, IVT"]
@@ -186,6 +186,12 @@ it predicts; a hindcast has no such proof. The hindcast folder is ignored by git
   turns the official stage forecast into flow; a category above the curve's top has no flow. The category
   flows NWPS gives are not used: on 2026-12-29 they differed from the curve by more than 10% at 4 of the 8
   gauges that have them (at SCPC1, 25,000 cfs for the moderate stage, where the curve gives 9,692).
+- **HEFS and a model are compared like for like at four points.** The Lab's first table and its chart pool
+  McClure, Isabella, Kaweah and Success, where HEFS's analysis matches the scored CDEC inflow. At Folsom,
+  Millerton and New Melones, and less so at Oroville and Shasta, HEFS forecasts a flow nearer full natural flow
+  (issue #30), so the all-points table says so and the by-point table marks them. Lake Mendocino and New
+  Bullards Bar were not measured in that issue. The ratio has no interval yet: a row under 20 issue days is
+  dimmed, and that is the only guard.
 - **The chance of flood is a count of HEFS members, not a calibrated probability.** It is the share of the
   newest hourly HEFS file's members that reach a category's flow in the five days after the page was built,
   about the span of the NWS official forecast; the file itself runs thirty days and a new one comes once or

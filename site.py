@@ -23,6 +23,24 @@ from points import GAUGES, RESERVOIRS
 from score import LEADS, NOISY, SCORED, percentiles, read_hefs, read_obs
 
 MIN_PAIRS = 20  # a scorecard cell with fewer forecast-days is shown but flagged thin
+MIN_ISSUE_DAYS = 20  # a row of HEFS against a model with fewer issue days is shown but flagged thin
+# Issue #30, ten years of HEFS analyses against two observed series. At SAME_FLOW the analysis matches the scored
+# CDEC inflow (its distance to the inflow is at most 1.2 times its distance to full natural flow); at OTHER_FLOW
+# it runs nearer full natural flow, so HEFS's score there is partly the gap between two flows. The two scored
+# points in neither set were not measured.
+SAME_FLOW = {"EXQC1", "ISAC1", "TMDC1", "SCSC1"}
+OTHER_FLOW = {"FRAC1", "FOLC1", "NMSC1", "ORDC1", "SHDC1"}
+VERSUS_COLUMNS = [  # short, so ten columns fit the Lab's width; the note under the heading spells them out
+    "Issue days",
+    "Forecast-days",
+    "QS HEFS",
+    "QS model",
+    "Model / HEFS",
+    "Skill HEFS",
+    "Skill model",
+    "Cover HEFS",
+    "Cover model",
+]
 OBS_DAYS = 120
 WEATHER_PAST_DAYS = 7
 IVT_PAST_HOURS = 48
@@ -436,12 +454,132 @@ def live_latest(out: Path, lid: str) -> dict | None:
     return json.loads(p.read_text()) if p.exists() else None
 
 
-def scorecards(out: Path) -> dict:
+def paired(pairs: list[tuple[dict, dict]]) -> dict:
+    """The numbers of one row of HEFS against a model, over (HEFS row, model row) pairs of the same forecast-days:
+    issue days, forecast-days, and for the two in that order the mean quantile score, the skill against
+    climatology (1 minus the mean score over climatology's, None when climatology scores 0) and the 90% coverage."""
+    mean = lambda side, k: sum(float(pair[side][k]) for pair in pairs) / len(pairs)
+    clim = mean(0, "qs_climatology")  # the same on both sides: it depends on the point and the day only
+    return {
+        "issue_days": len({h["issue"] for h, _ in pairs}),
+        "n": len(pairs),
+        "qs": [mean(0, "qs"), mean(1, "qs")],
+        "skill": [1 - mean(side, "qs") / clim if clim > 0 else None for side in (0, 1)],
+        "cov90": [mean(0, "in90"), mean(1, "in90")],
+    }
+
+
+def versus_row(first: list[str], pairs: list[tuple[dict, dict]], lid: str | None = None) -> dict:
+    """A table row of HEFS against a model, worded: `first`, then the cells of VERSUS_COLUMNS."""
+    s = paired(pairs)
+    pct = lambda v: "–" if v is None else f"{v:.0%}"
+    ratio = f"{s['qs'][1] / s['qs'][0]:.2f}" if s["qs"][0] > 0 else "–"
+    cells = [str(s["issue_days"]), f"{s['n']:,}", *(f"{q:,.1f}" for q in s["qs"]), ratio]
+    return {
+        "cells": [*first, *cells, *map(pct, s["skill"]), *map(pct, s["cov90"])],
+        "thin": s["issue_days"] < MIN_ISSUE_DAYS,
+        "lid": lid,
+    }
+
+
+def versus(rows: list[dict], model: str) -> dict | None:
+    """HEFS against one model over the forecast-days both have in the ledger, scored with the quantile score:
+    three tables ready to draw (by lead on the SAME_FLOW points, by lead on every point, by point) and a chart
+    of skill against climatology by lead on the SAME_FLOW points. None when they share no forecast-day."""
+    key = lambda r: (r["lid"], r["issue"], r["lead"])
+    hefs = {key(r): r for r in rows if r["product"] == "hefs" and r.get("qs")}
+    pairs = [(hefs[key(r)], r) for r in rows if r["product"] == model and r.get("qs") and key(r) in hefs]
+    if not pairs:
+        return None
+
+    def group(by, among: set[str] | None = None) -> list[tuple]:
+        groups = defaultdict(list)
+        for pair in pairs:
+            if among is None or pair[0]["lid"] in among:
+                groups[by(pair[0])].append(pair)
+        return sorted(groups.items())
+
+    lead = lambda r: int(r["lead"])
+    same, everywhere, points = group(lead, SAME_FLOW), group(lead), group(lambda r: r["lid"])
+    name = lambda lid: RESERVOIRS[lid][0] if lid in RESERVOIRS else lid
+    names = lambda lids: ", ".join(name(lid) for lid in RESERVOIRS if lid in lids)
+    flow = lambda lid: (
+        "the scored inflow" if lid in SAME_FLOW else "another flow (#30)" if lid in OTHER_FLOW else "not measured"
+    )
+    tables = [
+        {
+            "label": "By lead, like-for-like points",
+            "note": f"The points where HEFS's analysis matches the scored CDEC inflow ({names(SAME_FLOW)}), so both "
+            "products are scored against the flow they forecast.",
+            "columns": ["Lead (days)", *VERSUS_COLUMNS],
+            "rows": [versus_row([str(k)], p) for k, p in same],
+        },
+        {
+            "label": "By lead, all points",
+            "note": f"Every point both products scored. At {names(OTHER_FLOW)} HEFS forecasts a flow nearer full "
+            "natural flow than the scored inflow (issue #30), so part of its score there is the gap between two "
+            "flows, not forecast error.",
+            "columns": ["Lead (days)", *VERSUS_COLUMNS],
+            "rows": [versus_row([str(k)], p) for k, p in everywhere],
+        },
+        {
+            "label": "By point, leads 1 to 14 pooled",
+            "note": "What HEFS forecasts at each point comes from issue #30; a point not measured is absent from "
+            "that issue's table.",
+            "columns": ["Point", "HEFS forecasts", *VERSUS_COLUMNS],
+            "rows": [versus_row([f"{name(lid)} · {lid}", flow(lid)], p, lid) for lid, p in points],
+        },
+    ]
+    by_lead = dict(same)
+    skill = lambda side: [
+        None if k not in by_lead or (s := paired(by_lead[k])["skill"][side]) is None else round(100 * s, 1)
+        for k in LEADS
+    ]
+    return {
+        "product": model,
+        "label": f"HEFS against {model}, on the forecast-days both scored",
+        "note": "QS is the quantile score in cfs: twice the mean pinball loss at the 5, 25, 50, 75 and 95% quantiles "
+        "(Gneiting and Raftery 2007), lower is better; Model / HEFS under 1 means the model scored better. Skill "
+        "is against climatology: 1 minus QS over the QS of day-of-year climatology on the same forecast-days. "
+        "Cover is the share of observations inside the product's 5 to 95% band, 90% when it is calibrated. A "
+        f"row under {MIN_ISSUE_DAYS} issue days is dimmed.",
+        "tables": [t for t in tables if t["rows"]],
+        "x": list(LEADS),
+        "x_label": "lead, days",
+        "chart": {
+            "id": f"versus-{model}",
+            "label": "Skill against climatology by lead, like-for-like points",
+            "unit": "%",
+            "digits": 0,
+            "series": [
+                {"label": "HEFS", "colour": "--cool", "values": skill(0)},
+                {"label": model, "colour": "--ml", "values": skill(1)},
+            ],
+            "line": {"value": 0, "label": "climatology"},
+        }
+        if same
+        else None,
+    }
+
+
+def scorecards(out: Path, now: datetime) -> dict:
+    """The Lab's numbers from the score ledger: each product's cells by lead and by point, HEFS against each
+    model that still issues (`versus`), the products that stopped issuing (`retired`) and the headline."""
     path = out / "scores" / "inflow_daily.csv"
+    none = "No forecast-day has an observation yet; scores appear once the first forecast days pass."
     if not path.exists():
-        return {"by_lead": [], "by_point": []}
+        return {"by_lead": [], "by_point": [], "versus": [], "retired": [], "headline": none}
     with path.open() as f:
         rows = list(csv.DictReader(f))
+    models = sorted({r["product"] for r in rows} - {"hefs"})
+    newest_issue = lambda m: max((out / "forecasts" / m).glob("*/*.csv"), key=lambda p: p.stem, default=None)
+    # the rule that takes a product off the charts: its newest issue is too old
+    retired = [m for m in models if (p := newest_issue(m)) is None or stale(p, now)]
+    issuing = [m for m in models if m not in retired]
+    lead1 = {(r["lid"], r["issue"]) for r in rows if r["product"] == "hefs" and r["lead"] == "1"}
+    shared = lambda m: sum(r["product"] == m and r["lead"] == "1" and (r["lid"], r["issue"]) in lead1 for r in rows)
+    headline = f"{len(lead1):,} lead-1 forecast-days scored for HEFS so far"
+    headline += "".join(f"; {m} shares {shared(m):,} of them" for m in issuing) + "."
     groups = {"by_lead": defaultdict(list), "by_point": defaultdict(list)}
     for r in rows:
         groups["by_lead"][(r["product"], int(r["lead"]))].append(r)
@@ -464,6 +602,9 @@ def scorecards(out: Path) -> dict:
                 }
             )
         out_[name] = cells
+    out_["versus"] = [v for m in issuing if (v := versus(rows, m))]
+    out_["retired"] = retired
+    out_["headline"] = headline if lead1 else none
     return out_
 
 
@@ -553,7 +694,7 @@ def build(out: Path, now: datetime) -> dict:
         "points": points,
         # the gauge the page opens on: the one nearest to flooding, none while every gauge is clear
         "featured": featured if featured and nearness[featured] > (0, 0) else None,
-        "scores": scorecards(out),
+        "scores": scorecards(out, now),
     }
     (site / "index.json").write_text(json.dumps(index))
     field = ivt_page(out, now)

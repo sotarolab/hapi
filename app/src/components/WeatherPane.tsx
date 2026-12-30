@@ -26,8 +26,9 @@ export function WeatherLegend({ chart }: { chart: WeatherChart }) {
 
 /** One chart of the panel: a line per series, the optional hourly bars hanging from the top, the optional
  *  reference level and the present hour as dashed lines, on its own time axis over every hour it has. A click
- *  pins a box with every series' value at that time; a dragged range or the wheel zooms, a double-click returns. */
-export function WeatherPlot({ times, chart, height = 230 }: { times: string[]; chart: WeatherChart; height?: number }) {
+ *  pins a box with every series' value at that time; a dragged range or the wheel zooms, a double-click returns.
+ *  With `x` the axis is those numbers, not `times`, and the box names a value as `xLabel` says (the Lab's leads). */
+export function WeatherPlot({ times, x, xLabel = '', chart, height = 230 }: { times?: string[]; x?: number[]; xLabel?: string; chart: WeatherChart; height?: number }) {
   const el = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -35,7 +36,7 @@ export function WeatherPlot({ times, chart, height = 230 }: { times: string[]; c
     if (!host) return
     const fmt = (v: number) => v.toLocaleString('en-US', { minimumFractionDigits: chart.digits, maximumFractionDigits: chart.digits })
     const all = chart.bars ? [...chart.series, chart.bars] : chart.series
-    const data = [times.map((t) => Date.parse(`${t}Z`) / 1000), ...all.map((s) => s.values)]
+    const data = [x ?? (times ?? []).map((t) => Date.parse(`${t}Z`) / 1000), ...all.map((s) => s.values)]
     const series: uPlot.Series[] = [{}, ...chart.series.map((s) => ({ label: s.label, stroke: css(s.colour), width: 2, spanGaps: true, points: { show: false } }))]
     // An hour's amount belongs to the hour that ends at its time, so each bar sits left of its x.
     if (chart.bars) series.push({ label: chart.bars.label, scale: 'bars', width: 0, fill: rgba(css(chart.bars.colour), 0.4), points: { show: false },
@@ -52,9 +53,9 @@ export function WeatherPlot({ times, chart, height = 230 }: { times: string[]; c
       tzDate: (t) => uPlot.tzDate(new Date(t * 1e3), 'UTC'),
       legend: { show: false },
       cursor: zoomCursor,
-      plugins: [wheelZoom(), readout({ when: whenUTC, entries: () => entries, hover: false })],
+      plugins: [wheelZoom(), readout({ when: x ? (v) => `${xLabel} ${v}` : whenUTC, entries: () => entries, hover: false })],
       scales: {
-        x: { time: true },
+        x: { time: !x },
         // The reference level stays in view even when every value is far below it.
         ...(mark != null ? { y: { range: (_u: uPlot, min: number | null, max: number | null) => uPlot.rangeNum(Math.min(min ?? mark, mark), Math.max(max ?? mark, mark), 0.1, true) } } : {}),
         // The bars run downward from the top and take the upper third, clear of the lines.
@@ -84,7 +85,7 @@ export function WeatherPlot({ times, chart, height = 230 }: { times: string[]; c
     const ro = new ResizeObserver(() => u.setSize({ width: host.clientWidth, height }))
     ro.observe(host)
     return () => { ro.disconnect(); u.destroy() }
-  }, [times, chart, height])
+  }, [times, x, xLabel, chart, height])
 
   return <div className="chart" ref={el} />
 }
