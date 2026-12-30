@@ -81,21 +81,14 @@ def rating_flow(rating: list[tuple[float, float]], stage: float) -> int | None:
 
 
 def alerts(gauge: dict, rating: list[tuple[float, float]]) -> list[dict]:
-    """The NWS flood categories as [{label, ft, cfs}], lowest first. NWPS marks an unset value -9999 and
-    gives the flows for few gauges; when any is missing every flow is read off the gauge's own NWS rating
-    curve, so the set comes from one rating and stays in order."""
+    """The NWS flood categories as [{label, ft, cfs}], lowest first; NWPS marks an unset stage -9999. Every
+    flow is read off the gauge's NWS rating curve, the curve that turns the official stage forecast into flow,
+    so a flow is worded with the category its stage has. The category flows NWPS gives are not used: at some
+    gauges they are far from the curve (SCPC1 on 2026-12-29: 25,000 cfs for the moderate stage, where the curve
+    gives 9,692). A category above the curve's top has no flow."""
     cats = (gauge.get("flood") or {}).get("categories") or {}
-    ok = lambda v: None if v is None or v < 0 else v
-    levels = [
-        (name.capitalize(), ok(c.get("stage")), ok(c.get("flow")))
-        for name, c in ((n, cats.get(n) or {}) for n in CATEGORIES)
-    ]
-    levels = [(label, stage, flow) for label, stage, flow in levels if stage is not None]
-    from_rating = any(flow is None for _, _, flow in levels)
-    return [
-        {"label": label, "ft": stage, "cfs": rating_flow(rating, stage) if from_rating else flow}
-        for label, stage, flow in levels
-    ]
+    stages = [(name.capitalize(), (cats.get(name) or {}).get("stage")) for name in CATEGORIES]
+    return [{"label": label, "ft": s, "cfs": rating_flow(rating, s)} for label, s in stages if s is not None and s >= 0]
 
 
 def since(live: dict, start: str) -> dict:

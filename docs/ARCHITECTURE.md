@@ -136,7 +136,7 @@ pane, for instance, draws whatever tiles and series `site.py` wrote, with their 
 | `contract.py` | The rules a model forecast file and its manifest meet, and their check |
 | `score.py` | Observations, fair CRPS, one quantile score for every product, 90% coverage, persistence and climatology baselines, leads 1 to 14 |
 | `retro.py` | Past HEFS issues from CNRFC's dated archive into a hindcast folder that `score.py` scores unchanged |
-| `live.py` | Hourly flow and flood categories, read off the NWS rating curve where NWPS gives only the stage |
+| `live.py` | Hourly flow and flood categories, read off the NWS rating curve |
 | `site.py` | Everything the page shows, as data |
 | `app/` | Vite, React, Leaflet and uPlot; the map, one chart per point, the panes, the scorecards |
 | `tests/` | One test file per script; the page has its own Vitest suite |
@@ -181,10 +181,10 @@ it predicts; a hindcast has no such proof. The hindcast folder is ignored by git
   fifteen on 2026-11-16), and treats zero hours as missing, which is what CDEC writes when a component
   sensor is down. Even there the mean runs up to about 15% off CDEC's daily value.
 - **Flood categories are stages.** They are drawn in feet in a gauge's stage view. For the text that says
-  which category a flow reaches, NWPS gives category flows for 8 of the 17 gauges; the rest are read off the
-  gauge's NWS rating curve, and a category above the curve's top has no flow. The flows and the stages can
-  disagree: at SCPC1 on 2026-12-29 the official forecast peaked at 14.11 ft, above the moderate stage of 14 ft,
-  with a flow of 10,600 cfs, under the minor flow of 12,000.
+  which category a flow reaches, each category's flow is read off the gauge's NWS rating curve, the curve that
+  turns the official stage forecast into flow; a category above the curve's top has no flow. The category
+  flows NWPS gives are not used: on 2026-12-29 they differed from the curve by more than 10% at 4 of the 8
+  gauges that have them (at SCPC1, 25,000 cfs for the moderate stage, where the curve gives 9,692).
 - **Site address.** The page is served under the repository name, so a rename changes it.
 
 ## Not built yet
