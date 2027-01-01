@@ -92,6 +92,7 @@ def test_past_forecasts_are_the_newest_made_at_least_the_lead_before(tmp_path):
     past = site.past_forecasts(tmp_path, "GUEC1", datetime(2026, 11, 18, 7, tzinfo=UTC))
     fans = {(f["product"], f["lead"]): f for f in past["fans"]}
     one = fans[("flow_hourly", 1)]
+    assert one["label"] == "flow_hourly" and fans[("HEFS", 1)]["label"] == "HEFS"  # no entry in MODEL_LABELS
     # 06Z: the 05Z issue at lead 1 beats the 04Z one at lead 2; 07Z: only the 05Z issue at lead 2 is left, none at lead 1
     assert one["times"] == ["2026-11-18T05:00Z", "2026-11-18T06:00Z", "2026-11-18T07:00Z"] and one["q50"] == [
         101,
@@ -259,7 +260,8 @@ def test_flood_chance_counts_members_by_their_peak(tmp_path):
     assert site.flood_chance(tmp_path, "GUEC1", [{"label": "Moderate", "ft": 37, "cfs": 90}], now)["tiles"][0] == {
         "label": "Chance of moderate flood",
         "value": "100%",
-        "note": "HEFS hourly archived Nov 18 03Z, members that reach each category by Nov 18 05Z: moderate 10 of 10",
+        "note": "HEFS hourly archived Nov 18 03Z, members that reach each category by Nov 18 05Z (Nov 17, 9 pm PST): "
+        "moderate 10 of 10. A raw count of ensemble members, not scored yet.",
         "flag": "danger",
     }
     assert site.flood_chance(tmp_path, "GUEC1", [ALERTS[-1]], now) is None  # no category has a flow
@@ -297,14 +299,13 @@ def official_peak(folder: Path, lid: str, peak_ft: float, now_ft: float | None =
     """A gauge with ALERTS as its flood stages and one official forecast, issued 03Z, that peaks at 06Z and,
     with `falls`, has a lower hour after it; `now_ft` is its newest observed stage, after an hour with no reading."""
     (folder / "live").mkdir(exist_ok=True)
-    seen = {} if now_ft is None else {"stage_ft": [1.0, now_ft, None]}
+    times = ["2026-11-18T01:00:00Z", "2026-11-18T02:45:00Z", "2026-11-18T03:00:00Z"]
+    seen = {} if now_ft is None else {"times": times, "stage_ft": [1.0, now_ft, None], "cfs": [10, 450, None]}
     (folder / "live" / f"{lid}.json").write_text(json.dumps({"alerts": ALERTS, **seen}))
     (folder / "nwps_forecast" / lid).mkdir(parents=True, exist_ok=True)
     hours = [("06", peak_ft), ("09", 1.0)][: 2 if falls else 1]
-    body = {
-        "issuedTime": "2026-11-18T03:00:00Z",
-        "data": [{"validTime": f"2026-11-18T{h}:00:00Z", "primary": v} for h, v in hours],
-    }
+    row = lambda h, v: {"validTime": f"2026-11-18T{h}:00:00Z", "primary": v, "secondary": v * 100}  # ft, cfs
+    body = {"issuedTime": "2026-11-18T03:00:00Z", "data": [row(h, v) for h, v in hours]}
     (folder / "nwps_forecast" / lid / "20261118T034000Z.gz").write_bytes(gzip.compress(json.dumps(body).encode()))
 
 
@@ -339,6 +340,61 @@ def test_the_map_legend_lists_each_status_once_in_order(tmp_path):
     assert "official forecast" in index["legend"]["note"]
     worn = [{k: v for k, v in p["status"].items() if k != "faint"} for p in index["points"]]
     assert all(w in items for w in worn) and items[5] in worn
+
+
+def test_an_hour_is_given_in_pacific_time_beside_utc():
+    assert site.both_times(datetime(2027, 1, 6, 12, tzinfo=UTC)) == "Jan 6 12Z (4 am PST)"
+    assert site.both_times(datetime(2027, 7, 6, 12, tzinfo=UTC)) == "Jul 6 12Z (5 am PDT)"
+    assert site.both_times(datetime(2027, 1, 2, 4, tzinfo=UTC)) == "Jan 2 04Z (Jan 1, 8 pm PST)"  # the day before there
+    assert site.both_times(datetime(2027, 1, 1, 20, 45, tzinfo=UTC)) == "Jan 1 20:45Z (12:45 pm PST)"
+
+
+def test_a_model_has_a_display_label():
+    assert site.model_label("quantile_inflow_v2_s0") == "caudal daily inflow v2"
+    assert site.model_label("quantile_flow_hourly_v2_s0") == "caudal hourly flow v2"
+    assert site.model_label("someone_elses_model") == "someone_elses_model"
+
+
+def test_a_point_file_and_the_lab_carry_the_label(tmp_path):
+    d = tmp_path / "forecasts" / "quantile_inflow_v2_s0" / "FOLC1"
+    d.mkdir(parents=True)
+    (d / "2026-11-30.csv").write_text("date,lead,q05,q50,q95\n2026-12-01,1,1,2,3\n")
+    assert site.models_latest(tmp_path, "FOLC1", NOON)["quantile_inflow_v2_s0"]["label"] == "caudal daily inflow v2"
+    rows = [(p, "EXQC1", "2026-11-30", 1, 10, 20, 1) for p in ("hefs", "quantile_inflow_v2_s0")]
+    ledger(tmp_path, rows, {"quantile_inflow_v2_s0": "2026-11-30"})
+    scores = site.scorecards(tmp_path, NOON)
+    assert scores["labels"] == {"hefs": "HEFS", "quantile_inflow_v2_s0": "caudal daily inflow v2"}
+    assert scores["headline"].endswith("caudal daily inflow v2 shares 1 of them.")
+    assert scores["versus"][0]["label"].startswith("HEFS against caudal daily inflow v2")
+
+
+def test_summary_of_a_gauge_below_action(tmp_path):
+    official_peak(tmp_path, "HEAC1", 28.0, now_ft=20.5, falls=False)
+    hourly_hefs(tmp_path, "HEAC1", "20261118T034000Z", ["2026-11-18 05:00:00,1.5,0.1"])
+    site.build(tmp_path, datetime(2026, 11, 18, 4, tzinfo=UTC))
+    assert json.loads((tmp_path / "site" / "points" / "HEAC1.json").read_text())["summary"] == (
+        "The river was at 20.5 ft (450 cfs) at Nov 18 02:45Z (Nov 17, 6:45 pm PST), below action stage. "
+        "The official forecast peaks at 28.0 ft (2,800 cfs) on Nov 18 06Z (Nov 17, 10 pm PST), below action stage, "
+        "and is still rising at its last hour. "
+        "1 of 2 HEFS ensemble members reaches minor flood by Nov 18 05Z (Nov 17, 9 pm PST)."
+    )
+
+
+def test_summary_of_a_gauge_above_major(tmp_path):
+    official_peak(tmp_path, "GUEC1", 45.0)  # no reading and no ensemble file
+    site.build(tmp_path, datetime(2026, 11, 18, 4, tzinfo=UTC))
+    point = lambda lid: json.loads((tmp_path / "site" / "points" / f"{lid}.json").read_text())
+    assert point("GUEC1")["summary"] == (
+        "The official forecast peaks at 45.0 ft (4,500 cfs) on Nov 18 06Z (Nov 17, 10 pm PST), above major flood stage."
+    )
+    assert point("HOPC1")["summary"] is None and "summary" not in point("LAMC1")  # nothing to say; a reservoir
+
+
+def test_the_chance_tile_says_it_is_a_raw_count(tmp_path):
+    hourly_hefs(tmp_path, "GUEC1", "20261118T034000Z", ["2026-11-18 05:00:00,1.5,0.1"])
+    flood = site.flood_chance(tmp_path, "GUEC1", ALERTS, datetime(2026, 11, 18, 4, tzinfo=UTC))
+    assert flood["tiles"][0]["note"].endswith("moderate 0 of 2. A raw count of ensemble members, not scored yet.")
+    assert flood["sentence"] == "1 of 2 HEFS ensemble members reaches minor flood by Nov 18 05Z (Nov 17, 9 pm PST)."
 
 
 def test_the_board_lists_gauges_nearest_to_flooding_first(tmp_path):
@@ -386,12 +442,19 @@ def test_a_board_row_gives_the_peak_its_stage_and_hour(tmp_path):
     hourly_hefs(tmp_path, "GUEC1", "20261118T034000Z", ["2026-11-18 05:00:00,1.5,0.1"])
     official_peak(tmp_path, "HOPC1", 30.0, falls=False)  # no reading, no ensemble, still rising at the last hour
     rows = site.build(tmp_path, datetime(2026, 11, 18, 4, tzinfo=UTC))["board"]["table"]["rows"]
-    assert rows[0]["cells"] == [site.GAUGES["GUEC1"][0], "30.5", "33.0", "Nov 18 06Z", "Minor", "50% minor"]
+    assert rows[0]["cells"] == [
+        site.GAUGES["GUEC1"][0],
+        "30.5",
+        "33.0",
+        "Nov 18 06Z (Nov 17, 10 pm PST)",
+        "Minor",
+        "50% minor",
+    ]
     assert rows[1]["cells"] == [
         site.GAUGES["HOPC1"][0],
         "no reading",
         "30.0",
-        "Nov 18 06Z, rising",
+        "Nov 18 06Z (Nov 17, 10 pm PST), rising",
         "Action",
         "no ensemble",
     ]

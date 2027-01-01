@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import uPlot from 'uplot'
 import 'uplot/dist/uPlot.min.css'
 import type { Alert, PointData } from '../api'
+import { labelEnds } from '../lib/labels'
 import { readout, type ReadoutEntry } from '../lib/readout'
 import { fmtFlow } from '../lib/skill'
 import { wheelZoom, zoomCursor } from '../lib/zoom'
@@ -114,11 +115,11 @@ export function PointChart({ point, log, view = 'flow', height = 300, since, pas
         line('Observed, hourly', rgba(css('--obs'), 0.7), hourly, { width: 1, ...dots })
       }
       const names = Object.keys(point.models)
-      past.forEach((f) => addFan(`${f.product}, ${pastLabel}`, css(f.product === 'HEFS' ? '--cool' : MODEL_VARS[Math.max(0, names.indexOf(f.product)) % MODEL_VARS.length]),
+      past.forEach((f) => addFan(`${f.label ?? f.product}, ${pastLabel}`, css(f.product === 'HEFS' ? '--cool' : MODEL_VARS[Math.max(0, names.indexOf(f.product)) % MODEL_VARS.length]),
         f.times, [f.q05, f.q95, f.q25, f.q75, f.q50]))
       if (point.hefs) addFan('HEFS', css('--cool'), point.hefs.dates, [point.hefs.p05, point.hefs.p95, point.hefs.p25, point.hefs.p75, point.hefs.p50])
       Object.entries(point.models).forEach(([name, m], i) =>
-        addFan(name, css(MODEL_VARS[i % MODEL_VARS.length]), m.dates, [m.q05, m.q95, m.q25, m.q75, m.q50]))
+        addFan(m.label ?? name, css(MODEL_VARS[i % MODEL_VARS.length]), m.dates, [m.q05, m.q95, m.q25, m.q75, m.q50]))
       if (point.official) {
         const off = col()
         point.official.times.forEach((t, k) => put(off, hour(t), point.official!.flow_cfs[k]))
@@ -157,18 +158,22 @@ export function PointChart({ point, log, view = 'flow', height = 300, since, pas
           u.ctx.font = `${10 * devicePixelRatio}px ui-monospace, Menlo, monospace`
           u.ctx.textAlign = 'right'
           u.ctx.textBaseline = 'bottom'
-          let below = Infinity, right = 0  // the level drawn just under this one, and where this label ends
-          for (const a of levels) {
-            const y = u.valToPos(a.at, 'y', true)
-            if (!(y >= top && y <= top + h)) continue  // outside the chart's range, or no place on a log axis
-            u.ctx.strokeStyle = u.ctx.fillStyle = a.colour
-            u.ctx.beginPath(); u.ctx.moveTo(left, y); u.ctx.lineTo(left + width, y); u.ctx.stroke()
-            // A label that would sit on the one under it goes to that one's left.
-            right = below - y < 12 * devicePixelRatio ? right : left + width - 4 * devicePixelRatio
-            u.ctx.fillText(a.text, right, y - 2 * devicePixelRatio)
-            below = y
-            right -= u.ctx.measureText(a.text).width + 10 * devicePixelRatio
+          const dpr = devicePixelRatio
+          // outside the chart's range, or with no place on a log axis, a level is not drawn
+          const seen = levels.map((a) => ({ ...a, y: u.valToPos(a.at, 'y', true) })).filter((a) => a.y >= top && a.y <= top + h)
+          for (const a of seen) {
+            u.ctx.strokeStyle = a.colour
+            u.ctx.beginPath(); u.ctx.moveTo(left, a.y); u.ctx.lineTo(left + width, a.y); u.ctx.stroke()
           }
+          // The labels go on after every line, each on a patch of the chart's ground, so a neighbour's line does not strike it.
+          const widths = seen.map((a) => u.ctx.measureText(a.text).width)
+          const ends = labelEnds(seen.map((a) => a.y), widths, left + width - 4 * dpr, 12 * dpr, 10 * dpr)
+          seen.forEach((a, i) => {
+            u.ctx.fillStyle = css('--panel')
+            u.ctx.fillRect(ends[i] - widths[i] - 3 * dpr, a.y - 13 * dpr, widths[i] + 6 * dpr, 12 * dpr)
+            u.ctx.fillStyle = a.colour
+            u.ctx.fillText(a.text, ends[i], a.y - 2 * dpr)
+          })
           const now = Date.now() / 1000  // the present hour, as on the weather panels
           if (now >= (u.scales.x.min ?? Infinity) && now <= (u.scales.x.max ?? -Infinity)) {
             const x = u.valToPos(now, 'x', true)
