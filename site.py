@@ -24,6 +24,9 @@ from score import LEADS, NOISY, SCORED, percentiles, read_hefs, read_obs
 
 MIN_PAIRS = 20  # a scorecard cell with fewer forecast-days is shown but flagged thin
 MIN_ISSUE_DAYS = 20  # a row of HEFS against a model with fewer issue days is shown but flagged thin
+# A model with no issue for this long has left the Lab: 14 days is the longest lead, so by then every forecast
+# it made has been scored. Its rows stay in the ledger. A missed day or two does not take a model off.
+RETIRED_DAYS = 14
 # Issue #30, ten years of HEFS analyses against two observed series. At SAME_FLOW the analysis matches the scored
 # CDEC inflow (its distance to the inflow is at most 1.2 times its distance to full natural flow); at OTHER_FLOW
 # it runs nearer full natural flow, so HEFS's score there is partly the gap between two flows. The two scored
@@ -564,18 +567,17 @@ def versus(rows: list[dict], model: str) -> dict | None:
 
 def scorecards(out: Path, now: datetime) -> dict:
     """The Lab's numbers from the score ledger: each product's cells by lead and by point, HEFS against each
-    model that still issues (`versus`), the products that stopped issuing (`retired`) and the headline."""
+    model (`versus`) and the headline. A model with no issue in RETIRED_DAYS days is left out of all of them."""
     path = out / "scores" / "inflow_daily.csv"
     none = "No forecast-day has an observation yet; scores appear once the first forecast days pass."
     if not path.exists():
-        return {"by_lead": [], "by_point": [], "versus": [], "retired": [], "headline": none}
+        return {"by_lead": [], "by_point": [], "versus": [], "headline": none}
     with path.open() as f:
         rows = list(csv.DictReader(f))
-    models = sorted({r["product"] for r in rows} - {"hefs"})
     newest_issue = lambda m: max((out / "forecasts" / m).glob("*/*.csv"), key=lambda p: p.stem, default=None)
-    # the rule that takes a product off the charts: its newest issue is too old
-    retired = [m for m in models if (p := newest_issue(m)) is None or stale(p, now)]
-    issuing = [m for m in models if m not in retired]
+    issues = lambda m: (p := newest_issue(m)) is not None and now - issued_at(p) <= timedelta(days=RETIRED_DAYS)
+    issuing = [m for m in sorted({r["product"] for r in rows} - {"hefs"}) if issues(m)]
+    rows = [r for r in rows if r["product"] in {"hefs", *issuing}]
     lead1 = {(r["lid"], r["issue"]) for r in rows if r["product"] == "hefs" and r["lead"] == "1"}
     shared = lambda m: sum(r["product"] == m and r["lead"] == "1" and (r["lid"], r["issue"]) in lead1 for r in rows)
     headline = f"{len(lead1):,} lead-1 forecast-days scored for HEFS so far"
@@ -603,7 +605,6 @@ def scorecards(out: Path, now: datetime) -> dict:
             )
         out_[name] = cells
     out_["versus"] = [v for m in issuing if (v := versus(rows, m))]
-    out_["retired"] = retired
     out_["headline"] = headline if lead1 else none
     return out_
 

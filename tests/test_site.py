@@ -387,11 +387,15 @@ def test_versus_marks_the_points_where_hefs_forecasts_another_flow(tmp_path):
     }
 
 
-def test_a_product_that_stopped_issuing_is_retired(tmp_path):
-    rows = [(p, "EXQC1", "2026-11-01", 1, 10, 20, 1) for p in ("hefs", "model", "old", "gone")]
-    ledger(tmp_path, rows, {"model": "2026-12-01", "old": "2026-11-28"})  # "gone" has no forecast file at all
+def test_a_product_that_stopped_issuing_leaves_the_lab(tmp_path):
+    rows = [(p, "EXQC1", "2026-11-01", 1, 10, 20, 1) for p in ("hefs", "model", "late", "old", "gone")]
+    # on 2026-12-01: "late" missed two days, "old" last issued 15 days ago, "gone" has no forecast file at all
+    ledger(tmp_path, rows, {"model": "2026-12-01", "late": "2026-11-28", "old": "2026-11-16"})
     scores = site.scorecards(tmp_path, NOON)
-    assert scores["retired"] == ["gone", "old"] and [v["product"] for v in scores["versus"]] == ["model"]
+    shown = ["hefs", "late", "model"]
+    assert sorted(c["product"] for c in scores["by_lead"]) == shown
+    assert sorted(c["product"] for c in scores["by_point"]) == shown
+    assert [v["product"] for v in scores["versus"]] == ["late", "model"] and "old" not in scores["headline"]
 
 
 def test_headline_counts_hefs_days_once(tmp_path):
