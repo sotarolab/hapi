@@ -98,7 +98,9 @@ and stopped. Each model's retrospective skill is in that package; the live score
 Weather: `weather.py` runs with the archive, refetching a point once its newest file is 5 hours old, and saves the forecast at every point from Open-Meteo: hourly
 precipitation and freezing level from GFS, ECMWF IFS, ICON and NBM, and integrated vapor transport (IVT)
 computed from GFS winds and humidity on pressure levels. `ar_scale.py` grades the IVT on the atmospheric river
-scale of Ralph et al. (2019).
+scale of Ralph et al. (2019). At a gauge the rain on the page is the mean over its basin: `basins.py` (run by hand when
+the gauges change) takes each basin's outline from the USGS NLDI and writes its area and up to 9 points inside
+it to `basins.json`, and `weather.py` asks for the rain at those points. A reservoir shows the rain at the dam.
 
 IVT field: `ivt_field.py` runs with the archive and saves the GFS forecast of IVT over the northeast Pacific
 (20 to 55 N, 170 to 110 W, 1 degree) as two components, one file per forecast cycle under `data/ivt_gfs/`:

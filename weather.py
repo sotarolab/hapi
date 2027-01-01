@@ -3,6 +3,8 @@ four models, temperature, snowfall, snow depth, wind gusts and soil moisture whe
 integrated vapor transport (IVT) computed from GFS winds and humidity on pressure levels.
 Source: Open-Meteo (no key). One derived file per point and run, data/weather/<point>/<UTC time>.gz;
 site.py turns the newest into the page's weather panel and the atmospheric river scale.
+At a gauge, one more request asks for the rain at the points basins.py chose inside its basin; the file keeps
+every point's answer and their mean, the basin rain the page shows.
 
 Run: python weather.py [out_dir]   (default: data/)
 """
@@ -16,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from archive import fetch, save
+from basins import BASINS
 from points import GAUGES, RESERVOIRS
 
 MODELS = {"gfs_seamless": "GFS", "ecmwf_ifs025": "ECMWF", "icon_seamless": "ICON", "ncep_nbm_conus": "NBM"}
@@ -41,6 +44,7 @@ SOIL_LAYERS = {
     "soil_moisture_0_to_7cm": "0-7 cm",
 }
 SURFACE = API + "&hourly=" + ",".join([*SURFACE_VARS, *SOIL_LAYERS]) + "&models=" + ",".join(MODELS)
+SAMPLE = API + "&hourly=precipitation&models=" + ",".join(MODELS)  # lat and lon take a list: one answer a location
 PROFILE = (
     API
     + "&wind_speed_unit=ms&models="
@@ -99,6 +103,35 @@ def derive(surface: dict, profile: dict) -> dict:
     }
 
 
+def sample_url(points: list[list[float]]) -> str:
+    """The request for rain at a basin's sample points, [lat, lon] each."""
+    return SAMPLE.format(lat=",".join(str(lat) for lat, _ in points), lon=",".join(str(lon) for _, lon in points))
+
+
+def basin_rain(answer: dict | list, times: list[str]) -> dict:
+    """Open-Meteo's answer for a basin's sample points reduced to what is archived: every sample with where the
+    source placed it and its hourly rain (mm) per model, and the basin rain per model, the mean of the samples.
+    An hour where a sample has no value has no mean, and a model with no mean at all is left out."""
+    blocks = answer if isinstance(answer, list) else [answer]  # one location is answered bare, several as a list
+    if any(b["hourly"]["time"] != times for b in blocks):
+        raise ValueError("sample and point times differ")
+    samples = [
+        {
+            "lat": b["latitude"],
+            "lon": b["longitude"],
+            "elevation_m": b["elevation"],
+            "precip_mm": {name: b["hourly"][f"precipitation_{m}"] for m, name in MODELS.items()},
+        }
+        for b in blocks
+    ]
+    mean = lambda hour: None if None in hour else round(sum(hour) / len(hour), 2)
+    means = {name: [mean(hour) for hour in zip(*(s["precip_mm"][name] for s in samples))] for name in MODELS.values()}
+    return {
+        "basin_precip_mm": {m: v for m, v in means.items() if any(x is not None for x in v)},
+        "basin_samples": samples,
+    }
+
+
 def fresh(out: Path, lid: str, now: datetime) -> bool:
     """True when the point's newest archived forecast is under FRESH_HOURS old (the stem is its UTC fetch time)."""
     files = sorted((out / "weather" / lid).glob("*.gz")) if (out / "weather" / lid).is_dir() else []
@@ -117,14 +150,22 @@ def main(out: Path) -> int:
             continue
         bodies = [fetch(url.format(lat=lat, lon=lon)) for url in (SURFACE, PROFILE)]
         try:
-            body = json.dumps(
-                derive(*(json.loads(b or b"") for b in bodies))
-            ).encode()  # a failed fetch reads as bad JSON
+            derived = derive(*(json.loads(b or b"") for b in bodies))  # a failed fetch reads as bad JSON
         except (TypeError, ValueError, KeyError) as e:  # a failed fetch, bad JSON, or Open-Meteo's error object
             failed += 1
             print(f"BAD PAYLOAD {lid} weather: {e!r}", file=sys.stderr)
             continue
-        saved += save(out, lid, "weather", body, now) is not None
+        if lid in BASINS:
+            try:
+                answer = json.loads(fetch(sample_url(BASINS[lid]["samples"])) or b"")
+                derived.update(basin_rain(answer, derived["times"]))
+            except (
+                TypeError,
+                ValueError,
+                KeyError,
+            ) as e:  # the point is saved without it and the page shows point rain
+                print(f"BAD PAYLOAD {lid} basin rain: {e!r}", file=sys.stderr)
+        saved += save(out, lid, "weather", json.dumps(derived).encode(), now) is not None
     print(f"{now:%Y-%m-%dT%H:%MZ} weather: saved {saved} new, {failed} failed, {skipped} still fresh, of {len(points)}")
     return 0  # the page shows no weather panel for a point without a file; never block the official archive
 

@@ -1,0 +1,40 @@
+"""basins.py: which points are inside an outline, the outline's area, and the file the hourly job reads."""
+
+import json
+
+import basins
+from points import GAUGES
+
+SQUARE = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+# An L: the unit square without its upper right quarter.
+ELL = [[0.0, 0.0], [1.0, 0.0], [1.0, 0.5], [0.5, 0.5], [0.5, 1.0], [0.0, 1.0]]
+
+
+def test_a_point_is_inside_or_outside_an_outline():
+    assert basins.inside(0.5, 0.5, SQUARE) and not basins.inside(1.5, 0.5, SQUARE)
+    assert basins.inside(0.25, 0.75, ELL) and not basins.inside(0.75, 0.75, ELL)  # the second is in the notch
+
+
+def test_sample_points_lie_inside_the_outline():
+    pts = basins.samples([ELL])
+    assert len(pts) == 9 and all(basins.inside(lon, lat, ELL) for lat, lon in pts)
+    assert len({tuple(p) for p in pts}) == 9 and len(basins.samples([ELL], most=4)) <= 4
+    two = basins.samples([SQUARE, [[x + 5, y] for x, y in SQUARE]], most=2)  # a basin in two parts
+    assert sorted(lon for _, lon in two) == [0.5, 5.5]
+    # A bent strip a millionth of a degree wide: no cell centre of any grid falls in it, so it gets its first corner.
+    thin = [[0.0, 0.0], [0.37, 0.3], [1.0, 0.0], [1.0, 1e-6], [0.37, 0.300001], [0.0, 1e-6]]
+    assert basins.samples([thin]) == [[0.0, 0.0]]
+
+
+def test_the_area_of_a_one_degree_square():
+    square = [[-123.0, 38.0], [-122.0, 38.0], [-122.0, 39.0], [-123.0, 39.0]]
+    assert abs(basins.area_sq_mi([square]) / 3736 - 1) < 0.01
+    assert abs(basins.area_sq_mi([square, square]) / 7472 - 1) < 0.01  # parts add up
+
+
+def test_basins_json_has_every_gauge():
+    saved = json.loads(basins.FILE.read_text())
+    assert set(saved) == set(GAUGES) and saved == basins.BASINS
+    for lid, b in saved.items():
+        assert b["area_sq_mi"] > 0 and 1 <= len(b["samples"]) <= basins.SAMPLES, lid
+        assert all(32 < lat < 42.5 and -125 < lon < -114 for lat, lon in b["samples"]), lid  # in California
