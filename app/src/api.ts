@@ -78,8 +78,8 @@ export interface Index {
   points: Point[]
   /** The gauge nearest to flooding, where the page opens; null while every gauge is clear. */
   featured?: string | null
-  /** `versus`, `retired` and `headline` are absent in files built before site.py wrote them. */
-  scores: { by_lead: Cell[]; by_point: Cell[]; versus?: Versus[]; retired?: string[]; headline?: string }
+  /** `versus` and `headline` are absent in files built before site.py wrote them. */
+  scores: { by_lead: Cell[]; by_point: Cell[]; versus?: Versus[]; headline?: string }
 }
 
 async function getJson<T>(path: string, signal: AbortSignal): Promise<T> {

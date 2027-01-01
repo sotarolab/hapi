@@ -9,7 +9,7 @@ const products = (cells: Cell[]) => [...new Set(cells.map((c) => c.product))]
  *  chart and tables site.py worded), then every product's CRPS by lead against persistence and climatology, and
  *  the same per point. Cells under the minimum number of forecast-days are shown dimmed. */
 export function LabPane({ index, onPick }: { index: Index; onPick: (lid: string) => void }) {
-  const { by_lead, by_point, versus = [], retired = [] } = index.scores
+  const { by_lead, by_point, versus = [] } = index.scores
   const prods = products(by_lead)
   const [product, setProduct] = useState<string | null>(null)
   const active = product && prods.includes(product) ? product : prods[0] ?? null
@@ -53,7 +53,7 @@ export function LabPane({ index, onPick }: { index: Index; onPick: (lid: string)
         <div className="panel-h">
           <h2>Scorecard by lead</h2>
           {prods.length > 1 && (
-            <div className="seg">{prods.map((p) => <button key={p} className={p === active ? 'on' : ''} onClick={() => setProduct(p)}>{p}{retired.includes(p) ? ' (retired)' : ''}</button>)}</div>
+            <div className="seg">{prods.map((p) => <button key={p} className={p === active ? 'on' : ''} onClick={() => setProduct(p)}>{p}</button>)}</div>
           )}
         </div>
         {active ? <ScoreTable cells={by_lead.filter((c) => c.product === active)} keyCol="lead" keyLabel="Lead (days)" /> : <p className="note">Nothing scored yet.</p>}
