@@ -51,7 +51,7 @@ def test_scorecard_coverage_keeps_three_decimals(tmp_path):
     (tmp_path / "scores" / "inflow_daily.csv").write_text(
         "product,lid,issue,lead,obs_cfs,crps,crps_persistence,crps_climatology,in90\n" + "\n".join(rows) + "\n"
     )
-    [cell] = site.scorecards(tmp_path)["by_lead"]
+    [cell] = site.scorecards(tmp_path, datetime(2026, 11, 20, tzinfo=UTC))["by_lead"]
     assert cell["cov90"] == 0.667 and cell["crps"] == 50.0  # two of three days, not 0.7
 
 
@@ -316,3 +316,89 @@ def test_featured_is_the_gauge_nearest_to_flooding(tmp_path):
     assert site.build(tmp_path, now)["featured"] == "HOPC1"
     assert json.loads((tmp_path / "site" / "points" / "HOPC1.json").read_text())["flood"]["tiles"][0]["value"] == "50%"
     assert site.build(tmp_path, datetime(2026, 11, 18, 7, tzinfo=UTC))["featured"] is None  # every peak is past
+
+
+NOON = datetime(2026, 12, 1, 12, tzinfo=UTC)
+
+
+def ledger(folder: Path, rows: list[tuple], issuing: dict[str, str]):
+    """Write a score ledger of (product, lid, issue, lead, qs, qs_climatology, in90) rows, and for each product
+    of `issuing` a forecast file named for its newest issue day, which is what says whether it still issues."""
+    (folder / "scores").mkdir(exist_ok=True)
+    head = "product,lid,issue,lead,obs_cfs,crps,crps_persistence,crps_climatology,in90,qs,qs_climatology\n"
+    lines = [f"{p},{lid},{issue},{lead},100,1,1,1,{in90},{qs},{clim}\n" for p, lid, issue, lead, qs, clim, in90 in rows]
+    (folder / "scores" / "inflow_daily.csv").write_text(head + "".join(lines))
+    for product, day in issuing.items():
+        (folder / "forecasts" / product / "EXQC1").mkdir(parents=True, exist_ok=True)
+        (folder / "forecasts" / product / "EXQC1" / f"{day}.csv").write_text("")
+
+
+def tables(versus: dict) -> dict:
+    return {t["label"]: t for t in versus["tables"]}
+
+
+def test_versus_scores_only_shared_forecast_days(tmp_path):
+    rows = [
+        ("hefs", "EXQC1", "2026-11-01", 1, 10, 20, 1),
+        ("hefs", "EXQC1", "2026-11-02", 1, 30, 20, 0),
+        ("hefs", "EXQC1", "2026-11-03", 1, 1000, 20, 0),  # the model has no forecast of this day
+        ("model", "EXQC1", "2026-11-01", 1, 5, 20, 1),
+        ("model", "EXQC1", "2026-11-02", 1, 15, 20, 1),
+    ]
+    ledger(tmp_path, rows, {"model": "2026-12-01"})
+    [versus] = site.scorecards(tmp_path, NOON)["versus"]
+    table = tables(versus)["By lead, like-for-like points"]
+    assert table["columns"][:3] == ["Lead (days)", "Issue days", "Forecast-days"] and len(table["columns"]) == 10
+    # lead, issue days, forecast-days, QS of each, model over HEFS, skill of each against climatology, coverage of each
+    assert [r["cells"] for r in table["rows"]] == [["1", "2", "2", "20.0", "10.0", "0.50", "0%", "50%", "50%", "100%"]]
+    assert versus["product"] == "model" and versus["x"] == list(range(1, 15))
+    hefs, model = versus["chart"]["series"]
+    assert hefs["values"][:2] == [0.0, None] and model["values"][:2] == [50.0, None]  # skill in %, by lead
+
+
+def test_versus_is_thin_under_twenty_issue_days(tmp_path):
+    def rows(days: int):
+        return [
+            (product, lid, f"2026-11-{day:02d}", 1, 10, 20, 1)
+            for product in ("hefs", "model")
+            for lid in ("EXQC1", "ISAC1", "TMDC1")
+            for day in range(1, days + 1)
+        ]
+
+    ledger(tmp_path, rows(19), {"model": "2026-12-01"})
+    [row] = tables(site.scorecards(tmp_path, NOON)["versus"][0])["By lead, like-for-like points"]["rows"]
+    assert row["cells"][1:3] == ["19", "57"] and row["thin"]  # 57 forecast-days, yet 19 issue days
+    ledger(tmp_path, rows(20), {"model": "2026-12-01"})
+    [row] = tables(site.scorecards(tmp_path, NOON)["versus"][0])["By lead, like-for-like points"]["rows"]
+    assert row["cells"][1:3] == ["20", "60"] and not row["thin"]
+
+
+def test_versus_marks_the_points_where_hefs_forecasts_another_flow(tmp_path):
+    rows = [(p, lid, "2026-11-01", 1, 10, 20, 1) for p in ("hefs", "model") for lid in ("EXQC1", "FOLC1", "LAMC1")]
+    ledger(tmp_path, rows, {"model": "2026-12-01"})
+    by = tables(site.scorecards(tmp_path, NOON)["versus"][0])
+    assert by["By lead, like-for-like points"]["rows"][0]["cells"][2] == "1"  # McClure alone
+    assert by["By lead, all points"]["rows"][0]["cells"][2] == "3" and "Folsom" in by["By lead, all points"]["note"]
+    points = {r["lid"]: r["cells"][:2] for r in by["By point, leads 1 to 14 pooled"]["rows"]}
+    assert points == {
+        "EXQC1": ["McClure · EXQC1", "the scored inflow"],
+        "FOLC1": ["Folsom · FOLC1", "another flow (#30)"],
+        "LAMC1": ["Lake Mendocino · LAMC1", "not measured"],
+    }
+
+
+def test_a_product_that_stopped_issuing_is_retired(tmp_path):
+    rows = [(p, "EXQC1", "2026-11-01", 1, 10, 20, 1) for p in ("hefs", "model", "old", "gone")]
+    ledger(tmp_path, rows, {"model": "2026-12-01", "old": "2026-11-28"})  # "gone" has no forecast file at all
+    scores = site.scorecards(tmp_path, NOON)
+    assert scores["retired"] == ["gone", "old"] and [v["product"] for v in scores["versus"]] == ["model"]
+
+
+def test_headline_counts_hefs_days_once(tmp_path):
+    rows = [("hefs", "EXQC1", f"2026-11-0{d}", 1, 10, 20, 1) for d in (1, 2, 3)]
+    rows += [("model", "EXQC1", f"2026-11-0{d}", 1, 10, 20, 1) for d in (1, 2)]
+    ledger(tmp_path, rows, {"model": "2026-12-01"})
+    headline = site.scorecards(tmp_path, NOON)["headline"]
+    assert headline == "3 lead-1 forecast-days scored for HEFS so far; model shares 2 of them."
+    (tmp_path / "scores" / "inflow_daily.csv").unlink()
+    assert site.scorecards(tmp_path, NOON)["headline"].startswith("No forecast-day has an observation yet")

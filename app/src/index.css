@@ -109,7 +109,7 @@ table.grid .r { text-align: right; }
 table.grid tr.thin td { color: var(--faint); }
 table.grid td.pick { cursor: pointer; }
 table.grid td.pick:hover { text-decoration: underline; }
-.scroll { max-height: 420px; overflow: auto; border: 1px solid var(--rule); }
+.scroll { overflow-x: auto; border: 1px solid var(--rule); }
 .scroll table.grid thead th { position: sticky; top: 0; background: var(--bg); z-index: 1; }
 .scroll table.grid td:first-child, .scroll table.grid th:first-child { padding-left: 8px; }
 .block + .block { margin-top: 16px; }
