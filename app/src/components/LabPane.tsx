@@ -70,7 +70,7 @@ export function LabPane({ index, onPick }: { index: Index; onPick: (lid: string)
 }
 
 /** A table as site.py worded it: text in the first column, figures to the right. */
-function Worded({ table, onPick }: { table: WordedTable; onPick: (lid: string) => void }) {
+export function Worded({ table, onPick }: { table: WordedTable; onPick: (lid: string) => void }) {
   return (
     <div className="scroll">
       <table className="grid">

@@ -83,6 +83,8 @@ export interface Index {
   /** The gauge nearest to flooding, where the page opens; null while every gauge is clear. */
   featured?: string | null
   legend?: { items: Status[]; note: string }
+  /** Where flooding is nearest: a sentence over every gauge and a table of those near flooding, null while none is. */
+  board?: { label: string; sentence: string; table: WordedTable | null }
   /** `versus` and `headline` are absent in files built before site.py wrote them. */
   scores: { by_lead: Cell[]; by_point: Cell[]; versus?: Versus[]; headline?: string }
 }

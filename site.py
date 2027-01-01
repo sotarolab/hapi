@@ -171,6 +171,7 @@ def flood_chance(out: Path, lid: str, alerts: list[dict], now: datetime) -> dict
     stamp = lambda t: f"{t:%b} {t.day} {t:%HZ}"
     return {
         "chance": counts[main] / len(peaks),
+        "of": main.lower(),
         "tiles": [
             {
                 "label": f"Chance of {main.lower()} {'stage' if main == 'Action' else 'flood'}",
@@ -181,6 +182,59 @@ def flood_chance(out: Path, lid: str, alerts: list[dict], now: datetime) -> dict
             }
         ],
     }
+
+
+def board(gauges: list[dict]) -> dict:
+    """Where flooding is nearest, over every gauge: a sentence that counts the gauges by the category their
+    official forecast reaches, and a table of those near flooding (a category reached, or any ensemble chance),
+    the nearest first, in the shape of the Lab's worded tables. `gauges` holds, per gauge, lid, name, `reached`
+    (0 for no category, else 1 + its place in CATEGORIES), `chance` and `of` (flood_chance), `now_ft`,
+    `peak_ft`, `peak_at` and `ends` (the peak is the forecast's last hour, so the river is still rising where
+    the forecast stops). The table is None while no gauge is near."""
+    near = sorted(
+        (g for g in gauges if g["reached"] or g["chance"]), key=lambda g: (g["reached"], g["chance"]), reverse=True
+    )
+    minor = CATEGORIES.index("minor") + 1
+    flood = sum(g["reached"] >= minor for g in near)
+    action = sum(0 < g["reached"] < minor for g in near)
+    n = len(gauges)
+    be = lambda k: "is" if k == 1 else "are"
+    if flood:
+        more = f", {action} more reach{'es' if action == 1 else ''} action stage" if action else ""
+        sentence = f"{flood} of {n} gauges {be(flood)} forecast to reach minor flood or higher{more}."
+    elif action:
+        sentence = f"{action} of {n} gauges {be(action)} forecast to reach action stage, none higher."
+    else:
+        sentence = f"None of the {n} gauges is forecast to reach action stage."
+    feet = lambda v, missing: missing if v is None else f"{v:.1f}"
+    hour = lambda t: f"{t:%b} {t.day} {t:%HZ}"
+    rows = [
+        {
+            "cells": [
+                g["name"],
+                feet(g["now_ft"], "no reading"),
+                feet(g["peak_ft"], "no forecast"),
+                hour(datetime.strptime(g["peak_at"], "%Y-%m-%dT%H:%M:%SZ")) + (", rising" if g["ends"] else "")
+                if g["peak_at"]
+                else "",
+                STATUSES[1 + g["reached"]]["label"] if g["reached"] else "none",
+                f"{g['chance']:.0%} {g['of']}" if g["of"] else "no ensemble",
+            ],
+            "thin": False,
+            "lid": g["lid"],
+        }
+        for g in near
+    ]
+    table = {
+        "label": "Gauges nearest to flooding",
+        "note": "The peak is the highest stage of the NWS official forecast in the hours ahead; where it is marked "
+        "rising it is the forecast's last hour and the river is still rising there. The chance is the share "
+        f"of HEFS ensemble members that reach the category within {FLOOD_DAYS} days: a raw count, not scored yet. "
+        f"{n - len(near)} of {n} gauges are not listed: no category reached and no member reaching flood.",
+        "columns": ["Gauge", "Now, ft", "Official peak, ft", "Peak hour", "Category reached", "Ensemble chance"],
+        "rows": rows,
+    }
+    return {"label": table["label"], "sentence": sentence, "table": table if rows else None}
 
 
 def past_forecasts(out: Path, lid: str, now: datetime) -> dict | None:
@@ -631,6 +685,7 @@ def build(out: Path, now: datetime) -> dict:
     archive_days = set()
     # per gauge: (the highest flood category the official stage forecast still reaches, its chance of flood)
     nearness = {}
+    gauges = []  # what board() reads, per gauge
     hour = f"{now:%Y-%m-%dT%H:%M:%SZ}"  # how the official forecast writes its hours
     for lid, (name, lat, lon) in RESERVOIRS.items():
         files = list((out / "hefs_daily" / lid).glob("*.gz")) if (out / "hefs_daily" / lid).is_dir() else []
@@ -681,10 +736,24 @@ def build(out: Path, now: datetime) -> dict:
         alerts = live.get("alerts", [])
         official = official_latest(out, lid)
         flood = flood_chance(out, lid, alerts, now)
-        stages = zip(official["times"], official["stage_ft"]) if official else []
-        peak = max((v for t, v in stages if v is not None and t >= hour), default=None)  # hours past do not count
+        stages = zip(official["stage_ft"], official["times"]) if official else []
+        ahead = [(v, t) for v, t in stages if v is not None and t >= hour]  # hours past do not count
+        peak, peak_at = max(ahead, key=lambda s: s[0], default=(None, None))
         reached = [CATEGORIES.index(a["label"].lower()) + 1 for a in alerts if peak is not None and peak >= a["ft"]]
         nearness[lid] = (max(reached, default=0), flood["chance"] if flood else 0)
+        gauges.append(
+            {
+                "lid": lid,
+                "name": name,
+                "reached": nearness[lid][0],
+                "chance": nearness[lid][1],
+                "of": flood["of"] if flood else None,
+                "now_ft": next((v for v in reversed(live.get("stage_ft", [])) if v is not None), None),
+                "peak_ft": peak,
+                "peak_at": peak_at,
+                "ends": bool(ahead) and peak_at == ahead[-1][1],
+            }
+        )
         point["status"] = {**STATUSES[1 + nearness[lid][0]], "faint": False}
         (site / "points" / f"{lid}.json").write_text(
             json.dumps(
@@ -713,6 +782,7 @@ def build(out: Path, now: datetime) -> dict:
         # the gauge the page opens on: the one nearest to flooding, none while every gauge is clear
         "featured": featured if featured and nearness[featured] > (0, 0) else None,
         "legend": {"items": STATUSES, "note": LEGEND_NOTE},
+        "board": board(gauges),
         "scores": scorecards(out, now),
     }
     (site / "index.json").write_text(json.dumps(index))

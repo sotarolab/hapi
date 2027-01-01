@@ -293,12 +293,18 @@ def test_flood_chance_stops_five_days_ahead(tmp_path):
     assert tile["value"] == "50%" and "by Nov 23 03Z" in tile["note"]
 
 
-def official_peak(folder: Path, lid: str, peak_ft: float):
-    """A gauge with ALERTS as its flood stages and one official forecast, issued 03Z, that peaks at 06Z."""
+def official_peak(folder: Path, lid: str, peak_ft: float, now_ft: float | None = None, falls: bool = True):
+    """A gauge with ALERTS as its flood stages and one official forecast, issued 03Z, that peaks at 06Z and,
+    with `falls`, has a lower hour after it; `now_ft` is its newest observed stage, after an hour with no reading."""
     (folder / "live").mkdir(exist_ok=True)
-    (folder / "live" / f"{lid}.json").write_text(json.dumps({"alerts": ALERTS}))
+    seen = {} if now_ft is None else {"stage_ft": [1.0, now_ft, None]}
+    (folder / "live" / f"{lid}.json").write_text(json.dumps({"alerts": ALERTS, **seen}))
     (folder / "nwps_forecast" / lid).mkdir(parents=True, exist_ok=True)
-    body = {"issuedTime": "2026-11-18T03:00:00Z", "data": [{"validTime": "2026-11-18T06:00:00Z", "primary": peak_ft}]}
+    hours = [("06", peak_ft), ("09", 1.0)][: 2 if falls else 1]
+    body = {
+        "issuedTime": "2026-11-18T03:00:00Z",
+        "data": [{"validTime": f"2026-11-18T{h}:00:00Z", "primary": v} for h, v in hours],
+    }
     (folder / "nwps_forecast" / lid / "20261118T034000Z.gz").write_bytes(gzip.compress(json.dumps(body).encode()))
 
 
@@ -333,6 +339,62 @@ def test_the_map_legend_lists_each_status_once_in_order(tmp_path):
     assert "official forecast" in index["legend"]["note"]
     worn = [{k: v for k, v in p["status"].items() if k != "faint"} for p in index["points"]]
     assert all(w in items for w in worn) and items[5] in worn
+
+
+def test_the_board_lists_gauges_nearest_to_flooding_first(tmp_path):
+    now = datetime(2026, 11, 18, 4, tzinfo=UTC)
+    official_peak(tmp_path, "NVRC1", 28.0)  # no category, no ensemble: left out
+    official_peak(tmp_path, "HEAC1", 28.0)  # no category, but one of two members reaches minor
+    hourly_hefs(tmp_path, "HEAC1", "20261118T034000Z", ["2026-11-18 05:00:00,1.5,0.1"])
+    official_peak(tmp_path, "HOPC1", 30.0)  # action
+    official_peak(tmp_path, "GUEC1", 33.0)  # minor
+    index = site.build(tmp_path, now)
+    table = index["board"]["table"]
+    assert [r["lid"] for r in table["rows"]] == ["GUEC1", "HOPC1", "HEAC1"] and index["featured"] == "GUEC1"
+    assert f"{len(site.GAUGES) - 3} of {len(site.GAUGES)} gauges are not listed" in table["note"]
+    assert all(len(r["cells"]) == len(table["columns"]) for r in table["rows"])
+    official_peak(tmp_path, "HOPC1", 33.0)  # both reach minor: the higher chance goes first
+    hourly_hefs(tmp_path, "HOPC1", "20261118T034000Z", ["2026-11-18 05:00:00,1.5,0.1"])
+    index = site.build(tmp_path, now)
+    assert [r["lid"] for r in index["board"]["table"]["rows"]] == ["HOPC1", "GUEC1", "HEAC1"] and index[
+        "featured"
+    ] == "HOPC1"
+
+
+def test_the_board_sentence_counts_its_rows(tmp_path):
+    now, n = datetime(2026, 11, 18, 4, tzinfo=UTC), len(site.GAUGES)
+    quiet = site.build(tmp_path, now)["board"]
+    assert quiet["sentence"] == f"None of the {n} gauges is forecast to reach action stage." and quiet["table"] is None
+    assert quiet["label"] == "Gauges nearest to flooding"
+    official_peak(tmp_path, "HOPC1", 30.0)
+    assert (
+        site.build(tmp_path, now)["board"]["sentence"]
+        == f"1 of {n} gauges is forecast to reach action stage, none higher."
+    )
+    official_peak(tmp_path, "FTSC1", 30.0)
+    official_peak(tmp_path, "GUEC1", 33.0)
+    official_peak(tmp_path, "HEAC1", 45.0)
+    both = site.build(tmp_path, now)["board"]
+    assert (
+        both["sentence"] == f"2 of {n} gauges are forecast to reach minor flood or higher, 2 more reach action stage."
+    )
+    assert [r["cells"][4] for r in both["table"]["rows"]] == ["Major", "Minor", "Action", "Action"]
+
+
+def test_a_board_row_gives_the_peak_its_stage_and_hour(tmp_path):
+    official_peak(tmp_path, "GUEC1", 33.0, now_ft=30.5)
+    hourly_hefs(tmp_path, "GUEC1", "20261118T034000Z", ["2026-11-18 05:00:00,1.5,0.1"])
+    official_peak(tmp_path, "HOPC1", 30.0, falls=False)  # no reading, no ensemble, still rising at the last hour
+    rows = site.build(tmp_path, datetime(2026, 11, 18, 4, tzinfo=UTC))["board"]["table"]["rows"]
+    assert rows[0]["cells"] == [site.GAUGES["GUEC1"][0], "30.5", "33.0", "Nov 18 06Z", "Minor", "50% minor"]
+    assert rows[1]["cells"] == [
+        site.GAUGES["HOPC1"][0],
+        "no reading",
+        "30.0",
+        "Nov 18 06Z, rising",
+        "Action",
+        "no ensemble",
+    ]
 
 
 def test_featured_is_the_gauge_nearest_to_flooding(tmp_path):
