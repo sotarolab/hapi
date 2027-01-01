@@ -9,7 +9,7 @@ import { css, rgba, whenUTC } from './PointChart'
 /** The weather site.py wrote for the point, in two pieces: its tiles, which join the point's tile strip, and
  *  one plot per entry of `charts`, each a panel of the forecast stack. Nothing here knows about weather:
  *  every label, unit, colour and number comes from the data. */
-export function WeatherTiles({ weather }: { weather: Weather }) {
+export function WeatherTiles({ weather }: { weather: Pick<Weather, 'tiles'> }) {
   return <>{weather.tiles.map((t) => <div key={t.label} className={`tile${t.flag ? ` flag--${t.flag}` : ''}`}><span className="eyebrow">{t.label}</span><b className="num">{t.value}</b><p className="note">{t.note}</p></div>)}</>
 }
 

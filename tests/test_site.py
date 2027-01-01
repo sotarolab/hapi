@@ -218,3 +218,101 @@ def test_gauge_page_carries_the_newest_hourly_model_forecast(tmp_path):
     ]
     assert model["issued"] == "2026-11-18T06Z" and model["dates"] == ["2026-11-18T07:00Z", "2026-11-18T08:00Z"]
     assert model["q50"] == [1000, 1050] and model["first"] == "next hour"
+
+
+ALERTS = [
+    {"label": "Action", "ft": 29, "cfs": 500},
+    {"label": "Minor", "ft": 32, "cfs": 1000},
+    {"label": "Moderate", "ft": 37, "cfs": 2000},
+    {"label": "Major", "ft": 41, "cfs": None},  # the rating curve does not reach it
+]
+
+
+def hourly_hefs(folder: Path, lid: str, stem: str, rows: list[str]):
+    (folder / "hefs_hourly" / lid).mkdir(parents=True, exist_ok=True)
+    (folder / "hefs_hourly" / lid / f"{stem}.gz").write_bytes(
+        gzip.compress(("GMT\n,QINE\n" + "\n".join(rows)).encode())
+    )
+
+
+def test_flood_chance_counts_members_by_their_peak(tmp_path):
+    # 10 members in kcfs: 3 peak above minor (1,000 cfs), 1 of them above moderate (2,000), at different hours
+    hourly_hefs(
+        tmp_path,
+        "GUEC1",
+        "20261118T034000Z",
+        [
+            "2026-11-18 04:00:00,0.1,0.1,0.1,0.1,0.1,0.1,0.1,1.2,0.1,0.1",
+            "2026-11-18 05:00:00,0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1,1.0,2.5",
+            "2026-11-18 06:00:00,-999,-999,-999,-999,-999,-999,-999,-999,-999,-999",
+        ],
+    )
+    now = datetime(2026, 11, 18, 3, 40, tzinfo=UTC)
+    flood = site.flood_chance(tmp_path, "GUEC1", ALERTS, now)
+    [tile] = flood["tiles"]
+    assert tile["label"] == "Chance of minor flood" and tile["value"] == "30%" and tile["flag"] is None
+    assert "action 3 of 10" in tile["note"] and "minor 3 of 10" in tile["note"] and "moderate 1 of 10" in tile["note"]
+    assert "major" not in tile["note"] and "by Nov 18 05Z" in tile["note"]  # the last hour with a value
+    assert flood["chance"] == 0.3
+    half = [{**a, "cfs": 90} if a["label"] == "Minor" else a for a in ALERTS]
+    assert site.flood_chance(tmp_path, "GUEC1", half, now)["tiles"][0]["flag"] == "warn"
+    assert site.flood_chance(tmp_path, "GUEC1", [{"label": "Moderate", "ft": 37, "cfs": 90}], now)["tiles"][0] == {
+        "label": "Chance of moderate flood",
+        "value": "100%",
+        "note": "HEFS hourly archived Nov 18 03Z, members that reach each category by Nov 18 05Z: moderate 10 of 10",
+        "flag": "danger",
+    }
+    assert site.flood_chance(tmp_path, "GUEC1", [ALERTS[-1]], now) is None  # no category has a flow
+    assert site.flood_chance(tmp_path, "FTSC1", ALERTS, now) is None  # nothing archived
+
+
+def test_flood_chance_ignores_hours_already_past(tmp_path):
+    hourly_hefs(
+        tmp_path,
+        "GUEC1",
+        "20261118T034000Z",
+        ["2026-11-18 03:00:00,1.5,0.1", "2026-11-18 04:00:00,0.1,1.5", "2026-11-18 05:00:00,0.1,0.1"],
+    )
+    at = lambda hour, minute: datetime(2026, 11, 18, hour, minute, tzinfo=UTC)
+    [tile] = site.flood_chance(tmp_path, "GUEC1", ALERTS, at(3, 40))["tiles"]  # 03Z was past when the file came
+    assert tile["value"] == "50%" and "minor 1 of 2" in tile["note"]
+    [tile] = site.flood_chance(tmp_path, "GUEC1", ALERTS, at(4, 40))["tiles"]  # the same file an hour later
+    assert tile["value"] == "0%" and "minor 0 of 2" in tile["note"]
+    assert site.flood_chance(tmp_path, "GUEC1", ALERTS, at(5, 40)) is None  # no hour ahead
+
+
+def test_flood_chance_stops_five_days_ahead(tmp_path):
+    hourly_hefs(
+        tmp_path,
+        "GUEC1",
+        "20261118T034000Z",
+        ["2026-11-18 04:00:00,0.1,0.1", "2026-11-23 03:00:00,0.1,1.5", "2026-11-23 04:00:00,1.5,0.1"],
+    )
+    now = datetime(2026, 11, 18, 3, 40, tzinfo=UTC)
+    [tile] = site.flood_chance(tmp_path, "GUEC1", ALERTS, now)["tiles"]  # the file runs on: 04Z on the 23rd is too far
+    assert tile["value"] == "50%" and "by Nov 23 03Z" in tile["note"]
+
+
+def test_featured_is_the_gauge_nearest_to_flooding(tmp_path):
+    def gauge(lid: str, peak_ft: float):
+        (tmp_path / "live").mkdir(exist_ok=True)
+        (tmp_path / "live" / f"{lid}.json").write_text(json.dumps({"alerts": ALERTS}))
+        (tmp_path / "nwps_forecast" / lid).mkdir(parents=True, exist_ok=True)
+        body = {
+            "issuedTime": "2026-11-18T03:00:00Z",
+            "data": [{"validTime": "2026-11-18T06:00:00Z", "primary": peak_ft}],
+        }
+        (tmp_path / "nwps_forecast" / lid / "20261118T034000Z.gz").write_bytes(gzip.compress(json.dumps(body).encode()))
+
+    now = datetime(2026, 11, 18, 4, tzinfo=UTC)
+    gauge("GUEC1", 28.0)
+    assert site.build(tmp_path, now)["featured"] is None  # no category reached, no chance
+    gauge("HOPC1", 30.0)  # reaches action
+    assert site.build(tmp_path, now)["featured"] == "HOPC1"
+    gauge("GUEC1", 32.0)  # reaches minor
+    assert site.build(tmp_path, now)["featured"] == "GUEC1"
+    gauge("HOPC1", 33.0)  # both reach minor: the higher chance of flood wins
+    hourly_hefs(tmp_path, "HOPC1", "20261118T034000Z", ["2026-11-18 05:00:00,1.5,0.1"])
+    assert site.build(tmp_path, now)["featured"] == "HOPC1"
+    assert json.loads((tmp_path / "site" / "points" / "HOPC1.json").read_text())["flood"]["tiles"][0]["value"] == "50%"
+    assert site.build(tmp_path, datetime(2026, 11, 18, 7, tzinfo=UTC))["featured"] is None  # every peak is past

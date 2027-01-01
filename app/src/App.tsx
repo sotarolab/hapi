@@ -42,7 +42,10 @@ export default function App() {
   useEffect(() => { const t = setInterval(() => setTick((x) => x + 1), REFRESH_MS); return () => clearInterval(t) }, [])
   const index = useFetch((s) => api.index(s), [], tick)
   const points = index.data?.points ?? []
-  const current = lid ?? points.find((p) => p.scored)?.lid ?? null
+  const opening = index.data ? index.data.featured ?? points.find((p) => p.scored)?.lid ?? null : null
+  // The opening point is kept once chosen, so a later build that features another gauge does not move the reader.
+  useEffect(() => { if (opening) setView((v) => (v.lid ? v : { ...v, lid: opening })) }, [opening])
+  const current = lid ?? opening
   const point = useFetch((s) => (current ? api.point(current, s) : Promise.resolve(null)), [current], tick)
   const here = points.find((p) => p.lid === current)
   const pick = (p: string) => setView({ tab: 'forecast', lid: p, stage })
@@ -134,6 +137,7 @@ function PointDetail({ point, stage: wantStage, onStage }: { point: PointData; s
         {point.hefs && <div className="tile"><span className="eyebrow">HEFS median, day 1</span><b className="num">{fmtFlow(point.hefs.p50[1])} cfs</b><p className="note">5-95%: {fmtFlow(point.hefs.p05[1])} to {fmtFlow(point.hefs.p95[1])} · issued {point.hefs.issued.slice(0, 8)}</p></div>}
         {models.map(([name, m], i) => <div key={name} className="tile"><span className="eyebrow" style={{ color: `var(${MODEL_VARS[i % MODEL_VARS.length]})` }}>{name}, {m.first ?? 'day 1'}</span><b className="num">{fmtFlow(m.q50[0])} cfs</b><p className="note">5-95%: {fmtFlow(m.q05[0])} to {fmtFlow(m.q95[0])} · issued {m.issued}</p></div>)}
         {point.official && <div className="tile"><span className="eyebrow">NWS official peak</span><b className="num">{fmtFlow(peak)} cfs</b><p className="note">issued {point.official.issued?.slice(0, 16)}Z{where(peak)}</p></div>}
+        {point.flood && <WeatherTiles weather={point.flood} />}
       </div>
       {point.weather && <div className="tiles"><WeatherTiles weather={point.weather} /></div>}
       <section className="card">
@@ -152,7 +156,7 @@ function PointDetail({ point, stage: wantStage, onStage }: { point: PointData; s
             {!stage && models.map(([name], i) => <span key={name}><i className="band" style={{ background: `var(${MODEL_VARS[i % MODEL_VARS.length]})` }} />{name} 5-95% / 25-75%, median</span>)}
             {!stage && past && <span>Before now: what each forecast said {past.leads.find((l) => l.hours === lead)?.label ?? ''}, over the observed hours</span>}
             {point.official && <span><i style={{ background: 'var(--official)' }} />NWS official (hourly)</span>}
-            {alerts.length > 0 && <span><i style={{ background: 'var(--warn)' }} />NWS flood categories: {alerts.map((a) => `${a.label.toLowerCase()} ${a.ft} ft`).join(', ')}{stage ? '' : ' (drawn in the stage view)'}</span>}
+            {alerts.length > 0 && <span><i style={{ background: 'var(--warn)' }} />NWS flood categories: {alerts.map((a) => `${a.label.toLowerCase()} ${a.ft} ft`).join(', ')}{stage ? '' : ' (drawn at their flow where the chart reaches them)'}</span>}
             <span><i style={{ background: 'var(--hot)' }} />now</span>
           </div>
         </div>

@@ -37,8 +37,8 @@ export function category(cfs: number | null, alerts: Alert[]): string | null {
 const alertColour = (a: Alert) => css(a.label === 'Action' || a.label === 'Minor' ? '--warn' : '--danger')
 
 /** The point's chart in one of two views. Flow: observed daily flow with the week's hourly values, the HEFS
- *  fan (5-95 and 25-75 with its median), each model's fan the same way and the NWS official forecast as a
- *  dashed line. Stage (gauges): the NWS observed and official stage in feet with the flood categories as
+ *  fan (5-95 and 25-75 with its median), each model's fan the same way, the NWS official forecast as a
+ *  dashed line and, where the chart's range reaches them, the flood categories at their flow. Stage (gauges): the NWS observed and official stage in feet with the flood categories as
  *  dashed levels, the way the NWS hydrograph shows them. The chart has its own time axis: it opens at `since`
  *  (epoch seconds; the whole record without it) and runs to the end of the forecasts. A click pins a box with
  *  the lines' values at that time; a dragged range or the wheel zooms, a double-click returns. */
@@ -125,8 +125,11 @@ export function PointChart({ point, log, view = 'flow', height = 300, since, pas
         line('NWS official', css('--official'), off, dashed)
       }
     }
-    // The flood categories are stages, so they are drawn in the stage view only.
-    const levels = stage ? point.alerts ?? [] : []
+    // The flood categories are stages: the flow view draws each at its flow on the rating curve, where it has one.
+    const levels = (point.alerts ?? []).flatMap((a) => {
+      const at = stage ? a.ft : a.cfs
+      return at == null ? [] : [{ at, colour: alertColour(a), text: `${a.label} ${stage ? `${a.ft} ft` : `${fmtFlow(a.cfs)} cfs`}` }]
+    })
     const u = new uPlot({
       width: host.clientWidth, height,
       tzDate: (t) => uPlot.tzDate(new Date(t * 1e3), 'UTC'),
@@ -135,9 +138,9 @@ export function PointChart({ point, log, view = 'flow', height = 300, since, pas
       plugins: [wheelZoom(), readout({ when: whenUTC, entries: () => entries, hover: false })],
       scales: {
         x: { time: true },
-        // The categories stay in view even when the river is far below them.
-        y: { distr: logY ? 3 : 1, log: 10, ...(levels.length ? { range: (_u: uPlot, min: number | null, max: number | null) =>
-          uPlot.rangeNum(min ?? 0, Math.max(max ?? 0, ...levels.map((a) => a.ft)), 0.1, true) } : {}) },
+        // In the stage view the categories stay in view even when the river is far below them.
+        y: { distr: logY ? 3 : 1, log: 10, ...(stage && levels.length ? { range: (_u: uPlot, min: number | null, max: number | null) =>
+          uPlot.rangeNum(min ?? 0, Math.max(max ?? 0, ...levels.map((a) => a.at)), 0.1, true) } : {}) },
       },
       axes: [
         { stroke: css('--dim'), grid: { stroke: css('--rule'), width: 1 }, ticks: { show: false }, font: '11px ui-monospace, Menlo, monospace' },
@@ -154,12 +157,17 @@ export function PointChart({ point, log, view = 'flow', height = 300, since, pas
           u.ctx.font = `${10 * devicePixelRatio}px ui-monospace, Menlo, monospace`
           u.ctx.textAlign = 'right'
           u.ctx.textBaseline = 'bottom'
+          let below = Infinity, right = 0  // the level drawn just under this one, and where this label ends
           for (const a of levels) {
-            const y = u.valToPos(a.ft, 'y', true)
-            if (y < top || y > top + h) continue
-            u.ctx.strokeStyle = u.ctx.fillStyle = alertColour(a)
+            const y = u.valToPos(a.at, 'y', true)
+            if (!(y >= top && y <= top + h)) continue  // outside the chart's range, or no place on a log axis
+            u.ctx.strokeStyle = u.ctx.fillStyle = a.colour
             u.ctx.beginPath(); u.ctx.moveTo(left, y); u.ctx.lineTo(left + width, y); u.ctx.stroke()
-            u.ctx.fillText(`${a.label} ${a.ft} ft`, left + width - 4 * devicePixelRatio, y - 2 * devicePixelRatio)
+            // A label that would sit on the one under it goes to that one's left.
+            right = below - y < 12 * devicePixelRatio ? right : left + width - 4 * devicePixelRatio
+            u.ctx.fillText(a.text, right, y - 2 * devicePixelRatio)
+            below = y
+            right -= u.ctx.measureText(a.text).width + 10 * devicePixelRatio
           }
           const now = Date.now() / 1000  // the present hour, as on the weather panels
           if (now >= (u.scales.x.min ?? Infinity) && now <= (u.scales.x.max ?? -Infinity)) {
