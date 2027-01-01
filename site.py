@@ -17,6 +17,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from ar_scale import IVT_AR_THRESHOLD, classify_ar
+from basins import BASINS
 from contract import check_forecast, read_manifest
 from ivt_field import load as load_ivt
 from live import CATEGORIES
@@ -484,14 +485,23 @@ def weather_latest(out: Path, lid: str) -> dict | None:
         }
     )
 
-    precip = convert("precip_mm", lambda x: x / 25.4)  # inches
     # a model that stops short has no total
-    totals = {m: sum(x for x in v[start:] if x is not None) for m, v in precip.items() if None not in v[start:]}
+    total = lambda group: {
+        m: sum(x for x in v[start:] if x is not None) for m, v in group.items() if None not in v[start:]
+    }
+    # At a gauge the rain is the mean over its basin (weather.py, basin_rain). A point with no sample points, a
+    # file saved before they were asked for and a cycle whose sample request failed show the rain at the point.
+    precip = convert("basin_precip_mm", lambda x: x / 25.4)  # inches
+    basin = BASINS.get(lid) if total(precip) else None
+    if basin is None:
+        precip = convert("precip_mm", lambda x: x / 25.4)
+    rain = "Basin rain" if basin else "Precip"
+    totals = total(precip)
     if totals:
         lead = next(iter(totals))
         tiles.append(
             {
-                "label": f"Precip through {when(times[-1])[:-4]}, {lead}",
+                "label": f"{rain} through {when(times[-1])[:-4]}, {lead}",
                 "value": f"{totals[lead]:.2f} in",
                 "note": " · ".join(f"{m} {t:.2f}" for m, t in totals.items() if m != lead),
                 "flag": None,
@@ -532,7 +542,7 @@ def weather_latest(out: Path, lid: str) -> dict | None:
     charts = [
         {
             "id": "precip",
-            "label": "Precip",
+            "label": rain,
             "unit": "in",
             "digits": 2,
             "series": [
@@ -594,7 +604,13 @@ def weather_latest(out: Path, lid: str) -> dict | None:
         "charts": [c for c in charts if c["series"]],
         "note": "Open-Meteo forecasts: GFS, ECMWF IFS, ICON, NBM. IVT from GFS winds and humidity, 1000 to 300 hPa; "
         "AR scale after Ralph et al. (2019), on hourly IVT. Past hours show each model's newest archived value "
-        f"for that hour. Hours are UTC; fetched {issue_hour[:10]} {p.stem[9:11]}:{p.stem[11:13]}Z.",
+        f"for that hour. Hours are UTC; fetched {issue_hour[:10]} {p.stem[9:11]}:{p.stem[11:13]}Z."
+        + (
+            f" Basin rain is the mean of {len(basin['samples'])} points spread over the {basin['area_sq_mi']:,} "
+            "square mile basin above the gauge, as the USGS NLDI outlines it; the other panels are at the gauge."
+            if basin
+            else ""
+        ),
     }
 
 

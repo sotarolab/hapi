@@ -118,7 +118,7 @@ flowchart TB
 | `hefs_daily/`, `hefs_hourly/` | `archive.py` | HEFS ensembles as fetched, one gzip per point and issue |
 | `nwps_forecast/` | `archive.py` | The NWS official stage and flow forecast for the gauges |
 | `nwm_short_range/`, `nwm_medium_range/` | `archive.py` | The National Water Model at each gauge's river reach: 18 hours hourly, and 10 days with its members |
-| `weather/` | `weather.py` | One derived file per point and fetch: hourly series per model, IVT |
+| `weather/` | `weather.py` | One derived file per point and fetch: hourly series per model, IVT and, at a gauge, the rain at each sample point of its basin and their mean |
 | `ivt_gfs/` | `ivt_field.py` | The GFS IVT field over the northeast Pacific, two components, one file per forecast cycle |
 | `cdec_inflow/` | `score.py` | Observed daily inflow, full record, refetched every run (CDEC revises) |
 | `cdec_inflow_log/` | `score.py` | Each day's inflow as first published and every revision, with the time it was seen; rows are only added |
@@ -151,7 +151,8 @@ pane, for instance, draws whatever tiles and series `site.py` wrote, with their 
 |---|---|
 | `points.py` | The 15 reservoirs and 17 gauges: names, coordinates, USGS ids |
 | `archive.py` | Feeds (17 reservoir points, 17 gauges and their river reaches) and the fetch and save helpers the other scripts share; CDEC station per reservoir |
-| `weather.py` | Open-Meteo fetch, IVT from the pressure levels, the derived file |
+| `weather.py` | Open-Meteo fetch, IVT from the pressure levels, a gauge's basin rain, the derived file |
+| `basins.py` | Run by hand when the gauges change: the basin above each gauge from the USGS NLDI, its area and up to 9 sample points inside it, written to `basins.json` on `main` |
 | `ivt_field.py` | NOAA's GRIB filter for GFS, a decoder for simple-packed GRIB2, the IVT field per forecast cycle |
 | `ar_scale.py` | The atmospheric river scale of Ralph et al. (2019) on hourly IVT |
 | `contract.py` | The rules a model forecast file and its manifest meet, and their check |

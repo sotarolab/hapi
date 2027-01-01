@@ -162,6 +162,38 @@ def test_weather_panel_is_built_from_the_issue_hour(tmp_path):
     assert site.weather_latest(tmp_path, "FOLC1") is None  # a file fetched after its last forecast hour shows nothing
 
 
+def weather_file(folder: Path, lid: str, **more):
+    """One archived weather file of 48 hours fetched at the first: an inch of rain an hour at the point."""
+    hours = [f"2026-11-{16 + h // 24:02d}T{h % 24:02d}:00" for h in range(48)]
+    (folder / "weather" / lid).mkdir(parents=True)
+    body = {"times": hours, "ivt": [100] * 48, "precip_mm": {"GFS": [25.4] * 48, "NBM": [25.4] * 48}, **more}
+    (folder / "weather" / lid / "20261116T003700Z.gz").write_bytes(gzip.compress(json.dumps(body).encode()))
+
+
+def test_a_gauge_rain_tile_is_the_basin_mean(tmp_path):
+    inches = lambda total: [total * 25.4 / 48] * 48  # hourly mm that add up to the total
+    samples = [{"lat": 38.5, "lon": -123.0, "elevation_m": 50.0, "precip_mm": {"GFS": inches(t)}} for t in (1, 2, 3)]
+    weather_file(tmp_path, "GUEC1", basin_precip_mm={"GFS": inches(2)}, basin_samples=samples)
+    panel = site.weather_latest(tmp_path, "GUEC1")
+    rain = panel["tiles"][1]
+    assert rain["label"] == "Basin rain through Nov 17, GFS" and rain["value"] == "2.00 in"
+    assert rain["note"] == ""  # NBM has no basin mean, and the point's total is not mixed in
+    chart = panel["charts"][0]
+    assert chart["label"] == "Basin rain" and chart["series"][0]["values"][-1] == 2.0
+    basin = site.BASINS["GUEC1"]
+    assert f"the mean of {len(basin['samples'])} points spread over the {basin['area_sq_mi']:,} square" in panel["note"]
+
+
+def test_a_point_without_samples_keeps_point_rain(tmp_path):
+    weather_file(tmp_path, "GUEC1")  # a gauge's file from before the sample points were asked for
+    weather_file(tmp_path, "FOLC1", basin_precip_mm={"GFS": [25.4] * 48})  # a reservoir has no basin in basins.json
+    weather_file(tmp_path, "HEAC1", basin_precip_mm={"GFS": [25.4] * 47 + [None]})  # the basin mean stops short
+    for lid in ("GUEC1", "FOLC1", "HEAC1"):
+        panel = site.weather_latest(tmp_path, lid)
+        assert panel["tiles"][1]["label"] == "Precip through Nov 17, GFS" and panel["tiles"][1]["value"] == "48.00 in"
+        assert panel["charts"][0]["label"] == "Precip" and "Basin rain" not in panel["note"]
+
+
 def test_weather_stitches_the_newest_value_per_hour(tmp_path):
     day = lambda d: [f"2026-11-{d + h // 24:02d}T{h % 24:02d}:00" for h in range(48)]
     old = {
