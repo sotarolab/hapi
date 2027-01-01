@@ -1,11 +1,12 @@
 # Architecture
 
-How hapi is put together and how the data flows through it. Written 2026-11-16; it describes what runs,
-not a plan. The companion package [caudal](https://github.com/sotarolab/caudal) makes the model forecasts.
+How hapi is put together and how the data flows through it. Written 2026-11-16 and brought up to the code
+on 2027-01-01; it describes what runs, not a plan. The companion package [caudal](https://github.com/sotarolab/caudal) makes the model forecasts.
 
 hapi is the public record. It archives the official river forecasts as they are issued, receives model
-forecasts as files, fetches observations and weather, scores every forecast against what happened, and
-serves the result as a static page. It makes no forecasts of its own.
+forecasts as files, fetches observations and weather, scores the daily inflow forecasts against what happened,
+checks its own two rules from the history of its data, and serves the result as a static page. It makes no
+forecasts of its own.
 
 ## The five rules
 
@@ -29,23 +30,38 @@ when a visitor opens it.
 
 ```mermaid
 flowchart LR
-  subgraph caudal [caudal, private models]
-    ISSUE["issue.py, daily 14:20 UTC"]
+  subgraph caudal [caudal, the models]
+    ISSUE["daily issue job, 14:20 UTC"]
+    HOURLY["hourly issue job, at :25"]
   end
   subgraph hapi [hapi, the public record]
     JOB["archive job, hourly at :37"]
+    PROV["provenance job, daily 06:17 UTC"]
     PAGE["app/, static page"]
   end
   DATA[("hapi data branch")]
   DATA -- "observed inflow, ERA5 forcing, checkpoint" --> ISSUE
   ISSUE -- "forecasts/(model)/(point)/(date).csv" --> DATA
+  DATA -- "checkpoint" --> HOURLY
+  HOURLY -- "forecasts/(model)/(gauge)/(date)T(hour)Z.csv" --> DATA
   JOB -- "archives, scores, live, site/" --> DATA
+  DATA -- "its commit history, read only" --> PROV
   DATA -- "site/*.json over raw.githubusercontent.com" --> PAGE
 ```
 
 `main` holds code only and deploys the page. `data` holds everything the jobs write and is the only thing
 the two repositories share. Caudal reads its inputs from it and commits its forecasts back; hapi never
-reads caudal's code.
+reads caudal's code. The hourly job takes its weather from Open-Meteo and the gauge's flow from USGS when it
+runs, and only its checkpoint from the branch.
+
+The model products on the `data` branch on 2027-01-01:
+
+| Product | Points | Issued | State |
+|---|---|---|---|
+| `quantile_inflow_v2_s0` | the 11 scored reservoirs | daily since 2026-11-18 | scored, and compared with HEFS in the Lab |
+| `quantile_inflow_v1_s0` | the 11 scored reservoirs | daily, 2026-11-15 to 2026-11-18 | stopped; its rows stay in the ledger, the Lab no longer shows it |
+| `quantile_flow_hourly_v2_s0` | Hopland, Healdsburg, Guerneville | hourly since 2026-11-19 | drawn on the gauge's chart, not scored |
+| `quantile_flow_hourly_v1_s0` | Hopland, Healdsburg, Guerneville | hourly, 2026-11-18 to 2026-11-19 | stopped |
 
 ## One hourly run
 
@@ -58,11 +74,11 @@ sequenceDiagram
   participant L as live.py
   participant B as site.py
   participant D as data branch
-  A->>D: hefs_daily/, hefs_hourly/, nwps_forecast/ (new issues only)
+  A->>D: hefs_daily/, hefs_hourly/, nwps_forecast/, nwm_short_range/, nwm_medium_range/ (new issues only)
   W->>D: weather/ (a point only when its newest file is 5 h old)
   F->>D: ivt_gfs/ (a forecast cycle only when NOAA has posted a new one)
   S->>D: cdec_inflow/ refreshed, scores/inflow_daily.csv rewritten
-  L->>D: live/(point).json rewritten (hourly flow, flood categories)
+  L->>D: live/(point).json rewritten (hourly flow, flood categories), gauge_obs/ appended
   B->>D: site/index.json, site/points/(point).json, site/ivt.json rewritten
   Note over A,D: one commit per run; a run that changes nothing commits nothing
 ```
@@ -80,17 +96,21 @@ so a rejected push is tried twice more after a rebase.
 flowchart TB
   CNRFC["CNRFC HEFS ensembles<br/>daily for 34 points, hourly for the 17 gauges"] --> archive["archive.py"]
   NWPSF["NWPS official stage and flow forecast<br/>17 gauges"] --> archive
+  NWM["National Water Model, short and medium range<br/>the river reach of each of the 17 gauges"] --> archive
+  GFS["NOAA GFS on pressure levels, GRIB2<br/>northeast Pacific"] --> ivt["ivt_field.py"]
   OM["Open-Meteo: GFS, ECMWF, ICON, NBM<br/>precip, freezing level, GFS pressure levels for IVT"] --> weather["weather.py"]
   CDECD["CDEC sensor 76, daily<br/>11 scored reservoirs"] --> score["score.py"]
   CDECH["CDEC sensor 76, hourly<br/>15 reservoirs"] --> live["live.py"]
   NWPSO["NWPS observed series, gauge metadata, rating curve<br/>17 gauges"] --> live
   CAUDAL["caudal forecasts<br/>quantile CSV per issue"] --> score
+  CAUDAL --> site
   archive --> score
   archive --> site["site.py"]
   weather --> site
+  ivt --> site
   score --> site
   live --> site
-  site --> page["app/: Forecast and Lab tabs"]
+  site --> page["app/: Forecast, Satellite and Lab tabs"]
 ```
 
 | Folder on `data` | Written by | Content |
@@ -102,12 +122,13 @@ flowchart TB
 | `ivt_gfs/` | `ivt_field.py` | The GFS IVT field over the northeast Pacific, two components, one file per forecast cycle |
 | `cdec_inflow/` | `score.py` | Observed daily inflow, full record, refetched every run (CDEC revises) |
 | `cdec_inflow_log/` | `score.py` | Each day's inflow as first published and every revision, with the time it was seen; rows are only added |
-| `forecasts/<model>/<point>/` | caudal | Model quantile forecasts, one file per issue, never rewritten |
+| `forecasts/<model>/<point>/` | caudal | Model quantile forecasts, one file per issue. 21 files of the 2026-11-18 issue were written twice that day, before their first forecast day; `provenance.py` lists them and fails on any other |
 | `forcing/` | caudal | The daily forcing each issue used, extended run by run |
+| `models/` | caudal | The checkpoint each model product loads when it issues |
 | `scores/` | `score.py` | One row per scored forecast day, product, point and lead |
 | `live/` | `live.py` | The week's hourly flow per point and each gauge's flood categories in cfs |
 | `gauge_obs/` | `live.py` | The gauges' observed flow and stage for good, one file per gauge and day; each value as first seen and every revision |
-| `site/` | `site.py` | The JSON the page reads: `index.json` and `points/<point>.json` |
+| `site/` | `site.py` | The JSON the page reads: `index.json`, `points/<point>.json` and `ivt.json` |
 
 ## What the page draws from
 
@@ -129,7 +150,7 @@ pane, for instance, draws whatever tiles and series `site.py` wrote, with their 
 | Piece | Holds |
 |---|---|
 | `points.py` | The 15 reservoirs and 17 gauges: names, coordinates, USGS ids |
-| `archive.py` | Feeds and the fetch and save helpers the other scripts share; CDEC station per reservoir |
+| `archive.py` | Feeds (17 reservoir points, 17 gauges and their river reaches) and the fetch and save helpers the other scripts share; CDEC station per reservoir |
 | `weather.py` | Open-Meteo fetch, IVT from the pressure levels, the derived file |
 | `ivt_field.py` | NOAA's GRIB filter for GFS, a decoder for simple-packed GRIB2, the IVT field per forecast cycle |
 | `ar_scale.py` | The atmospheric river scale of Ralph et al. (2019) on hourly IVT |
@@ -137,11 +158,14 @@ pane, for instance, draws whatever tiles and series `site.py` wrote, with their 
 | `score.py` | Observations, fair CRPS, one quantile score for every product, 90% coverage, persistence and climatology baselines, leads 1 to 14 |
 | `retro.py` | Past HEFS issues from CNRFC's dated archive into a hindcast folder that `score.py` scores unchanged |
 | `live.py` | Hourly flow and flood categories, read off the NWS rating curve |
-| `site.py` | Everything the page shows, as data |
+| `site.py` | Everything the page shows, as data: the fans, the tiles, a gauge's chance of flood, the gauge the page opens on, the scorecards and HEFS against each model |
+| `provenance.py` | The two rules of the record, never revise and before the outcome, checked from the `data` branch's git history |
 | `app/` | Vite, React, Leaflet and uPlot; the map, one chart per point, the panes, the scorecards |
 | `tests/` | One test file per script; the page has its own Vitest suite |
 | `.github/workflows/archive.yml` | The hourly job; commits to `data` |
 | `.github/workflows/pages.yml` | Builds and deploys the page on a push to `main` that touches `app/` |
+| `.github/workflows/qc.yml` | On every pull request: ruff, pyright and pytest, and the page's tests and build |
+| `.github/workflows/provenance.yml` | `provenance.py` once a day, and on a pull request that touches it; it cannot write |
 
 ## The contract with caudal
 
@@ -168,8 +192,9 @@ it predicts; a hindcast has no such proof. The hindcast folder is ignored by git
 
 ## Limits to know about
 
-- **History size.** Every run that changes something is committed, hourly, and git keeps all of it. If the
-  `data` branch nears 1 GB, the raw archives move to file storage and git keeps their checksums.
+- **History size.** Every run that changes something is committed, hourly, and git keeps all of it: about
+  350 MB on 2026-12-29, growing about 8 MB a day. If the `data` branch nears 1 GB, the raw archives move to
+  file storage and git keeps their checksums (issue #22).
 - **A HEFS day is not a Pacific day.** A daily HEFS row stamped 12Z is the mean of the 24 hours before it,
   04:00 to 04:00 Pacific standard time. `score.py` pairs it with the day before its stamp, the Pacific day
   CDEC's value describes, which holds 20 of those 24 hours. Lead 1 is the day after the issue.
@@ -192,6 +217,11 @@ it predicts; a hindcast has no such proof. The hindcast folder is ignored by git
   (issue #30), so the all-points table says so and the by-point table marks them. Lake Mendocino and New
   Bullards Bar were not measured in that issue. The ratio has no interval yet: a row under 20 issue days is
   dimmed, and that is the only guard.
+- **A model that stopped leaves the Lab.** A model with no issue in 14 days, the longest lead, is left out
+  of the scorecards, the comparison and the headline. Its forecasts and its rows in the ledger stay.
+- **Only daily reservoir inflow is scored.** At the flood gauges the hourly HEFS, the NWS official forecast
+  and the hourly model are archived and drawn, the National Water Model is archived only, and none of them
+  has a score yet.
 - **The chance of flood is a count of HEFS members, not a calibrated probability.** It is the share of the
   newest hourly HEFS file's members that reach a category's flow in the five days after the page was built,
   about the span of the NWS official forecast; the file itself runs thirty days and a new one comes once or
@@ -200,8 +230,10 @@ it predicts; a hindcast has no such proof. The hindcast folder is ignored by git
 
 ## Not built yet
 
-- A `qc` workflow that runs the Python tests on pull requests; today only the page's tests run, in the deploy.
-- Scoring the gauges: the hourly HEFS and the official forecast against the NWS observed series.
+- Scoring the gauges: the hourly HEFS, the official forecast and the chance of flood against the NWS observed
+  series (issue #13).
+- Scoring HEFS against the flow it forecasts at the regulated basins (issue #30).
+- An interval on the ratio of a model's score to HEFS's.
 - The `MODEL.json` manifest itself, which caudal writes; hapi already reads it.
-- Exceedance probability per gauge: the share of the ensemble above each flood category.
 - A meteorology pane: the NWS forecast discussion and the official NWPS and CNRFC plots.
+- A licence.

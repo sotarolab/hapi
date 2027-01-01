@@ -1,16 +1,59 @@
 # hapi
 
+A public, timestamped record of river-flow and reservoir-inflow forecasts for California. Every official
+forecast and every model forecast is saved before its outcome exists, and the daily inflow forecasts are
+scored against what was observed. The page shows the forecasts, the flood levels they reach and the scores.
+
 Live at https://sotarolab.github.io/hapi/. How it fits together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 [![provenance](https://github.com/sotarolab/hapi/actions/workflows/provenance.yml/badge.svg)](https://github.com/sotarolab/hapi/actions/workflows/provenance.yml)
 
-A public, timestamped record of river-flow and reservoir-inflow forecasts for California,
-scored against the official forecasts.
+![The page on 2027-01-01](docs/page.png)
+
+The page on 2027-01-01 at 18:44 UTC. It opened on the Mojave River near Victorville, the gauge whose official
+forecast reached the highest flood category that hour: 19.07 ft, above major flood stage (19 ft).
+
+## The record so far
+
+Read on 2027-01-01, day 48 of the record, from the ledger the 17:41 UTC run wrote: 10,950 scored
+forecast-days since 2026-11-15. HEFS and the daily model `quantile_inflow_v2_s0` share 5,012 of them, over 43
+issue days at 11 reservoirs. The score is the quantile score (QS, in cfs, lower is better). The ratio is the
+model's mean QS over HEFS's, so under 1 the model scored better. Skill is 1 minus QS over the QS of day-of-year
+climatology on the same forecast-days.
+
+| Lead (days) | Like-for-like points: model / HEFS | Skill, HEFS | Skill, model | All points: model / HEFS | Skill, HEFS | Skill, model |
+|---|---|---|---|---|---|---|
+| 1 | 0.34 | -128% | 22% | 0.82 | 36% | 48% |
+| 4 | 0.45 | -108% | 7% | 0.83 | 16% | 30% |
+| 7 | 0.90 | -66% | -49% | 1.01 | 24% | 24% |
+| 10 | 0.64 | -72% | -10% | 1.61 | 26% | -19% |
+| 14 | 1.02 | -44% | -46% | 1.65 | 4% | -59% |
+
+- On the like-for-like points (McClure, Isabella, Kaweah, Success, where HEFS forecasts the flow it is scored
+  against) the model scores better than HEFS at 11 of 14 leads and beats climatology at leads 1 to 5. HEFS is
+  behind climatology at every lead there.
+- Over all 11 points the model scores better than HEFS at leads 1 to 5 and worse from lead 6, and by lead 10 it
+  is behind climatology.
+- At lead 1 on the like-for-like points, HEFS's 5 to 95% band held the observation on 13% of forecast-days and
+  the model's on 88%. A calibrated band holds it on 90%.
+
+Three limits travel with these numbers. At Folsom, Millerton and New Melones, and less so at Oroville and
+Shasta, HEFS forecasts a flow nearer full natural flow than the scored inflow
+([#30](https://github.com/sotarolab/hapi/issues/30)), so the all-points columns are not a like-for-like
+contest. The ratio has no interval, and four points over 43 issue days is a small sample. The record covers one
+wet season. The flood gauges are archived and not scored yet
+([#13](https://github.com/sotarolab/hapi/issues/13)).
+
+Today's numbers are in the [Lab](https://sotarolab.github.io/hapi/#lab).
+
+## How it works
 
 Step 1: `archive.py` saves the official products as they are issued:
 the CNRFC HEFS ensembles (17 reservoir inflow points, 17 flood gauges), the NWS official
 forecast for the flood gauges, and the National Water Model's short-range and medium-range forecasts at
 each gauge's river reach. The hourly workflow runs it and commits to the `data` branch.
+
+Of the 17 reservoir points archived, 15 are on the page and 11 are scored.
 
 Step 2: `score.py` fetches observed daily reservoir inflow from CDEC (sensor 76) for the 11 points with
 clean records and scores every archived HEFS daily ensemble at leads 1-14 days: fair CRPS, 90% coverage,
@@ -32,16 +75,24 @@ and the 14 leads of each one for the reservoir points into a separate folder wit
 can show when a hindcast forecast was made. The folder is not read by the page and never goes to the `data`
 branch.
 
-First model product: `quantile_inflow_v1_s0`, a regional quantile LSTM on Open-Meteo forcing from the
-`caudal` package, issuing 14-day forecasts for the 11 reservoirs since 2026-11-15. Its retrospective
-skill on water years 2016-2025 is in that package; the live score is this ledger.
+Model products: all four come from the [caudal](https://github.com/sotarolab/caudal) package, whose own jobs
+commit them to the `data` branch. `quantile_inflow_v2_s0` issues 14-day forecasts for the 11 scored reservoirs
+every day at 14:20 UTC since 2026-11-18; it is scored, and the Lab compares it with HEFS.
+`quantile_inflow_v1_s0` issued from 2026-11-15 to 2026-11-18 and stopped: its forecasts and scores stay in the
+record, and the Lab shows only models that issued in the last 14 days. `quantile_flow_hourly_v2_s0` issues a
+120-hour flow forecast every hour for three Russian River gauges (Hopland, Healdsburg, Guerneville) since
+2026-11-19; it is drawn and not scored yet. `quantile_flow_hourly_v1_s0` issued on 2026-11-18 and 2026-11-19
+and stopped. Each model's retrospective skill is in that package; the live score is this ledger.
 
     python archive.py          # writes data/<product>/<point>/<UTC time>.gz, skipping unchanged files
     python weather.py          # writes data/weather/<point>/<UTC time>.gz: the weather forecast at each point
     python ivt_field.py        # writes data/ivt_gfs/<cycle>.gz: the GFS IVT field, once per forecast cycle
     python score.py            # refreshes data/cdec_inflow/<station>.csv, writes data/scores/inflow_daily.csv
+    python live.py             # writes data/live/<point>.json and appends to data/gauge_obs/
+    python site.py             # writes data/site/: what the page reads
+    python provenance.py <clone of the data branch>   # checks the two rules from its commit history
     python retro.py hindcast 2015-10-01 2025-09-30 && python score.py hindcast   # past HEFS issues, scored apart
-    python -m pytest tests
+    make qc PY=.venv/bin/python   # ruff, pyright and pytest: what the qc workflow runs on every pull request
     jupyter lab notebooks/ledger.ipynb   # observed inflow with the newest HEFS fan per reservoir, and the score table
 
 Weather: `weather.py` runs with the archive, refetching a point once its newest file is 5 hours old, and saves the forecast at every point from Open-Meteo: hourly
@@ -73,7 +124,9 @@ two daily products, issued at 04:26Z and again at 16:17Z, before its first forec
 script and stay scored.
 
 Step 3: `site.py` digests the archive into `data/site/` (points, the newest fans, the scorecards, the weather
-panel) and `app/` is the page that reads it: a map of the points with radar and satellite overlays, each point's
+panel) and `app/` is the page that reads it, in three tabs: Forecast, Satellite and Lab. It opens on the gauge
+whose official forecast reaches the highest flood category, when one does. It has a map of the points with radar
+and satellite overlays, each point's
 observed inflow with the HEFS fan, the model fans and the NWS official forecast, at a gauge the chance of flood
 from the HEFS members and the flood categories, its weather and AR scale, satellite and radar loops, and a Lab
 tab with the record, HEFS against each model on the forecast-days both scored, and each product's scorecards.
