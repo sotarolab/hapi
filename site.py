@@ -14,6 +14,7 @@ import sys
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from ar_scale import IVT_AR_THRESHOLD, classify_ar
 from contract import check_forecast, read_manifest
@@ -60,6 +61,12 @@ QUANTILES = ["q05", "q25", "q50", "q75", "q95"]
 # official forecast beside it (111 hours on 2026-12-29), so the two describe the same storm. It counts from
 # the build time, not the file's: a new file comes once or twice a day, and an hour already past is no chance.
 FLOOD_DAYS = 5
+# What the page calls each model, until caudal writes a MODEL.json that names it. A product not listed keeps its own name.
+MODEL_LABELS = {
+    "quantile_inflow_v2_s0": "caudal daily inflow v2",
+    "quantile_flow_hourly_v2_s0": "caudal hourly flow v2",
+}
+PACIFIC = ZoneInfo("America/Los_Angeles")
 # What a point wears on the map, in the legend's order: a reservoir, then a gauge by the highest flood category
 # its official forecast still reaches (none, then live.CATEGORIES in order). The categories keep the order of
 # colours of the NWS's river maps (yellow, orange, red, purple), so a reader who knows those reads this one.
@@ -108,6 +115,53 @@ def hefs_latest(out: Path, lid: str) -> dict | None:
     }
 
 
+def model_label(product: str) -> str:
+    return MODEL_LABELS.get(product, product)
+
+
+def both_times(t: datetime) -> str:
+    """An hour as the record writes it and as a Californian reads it: "Jan 6 12Z (4 am PST)", with the local
+    day when it is not the UTC one: "Jan 2 04Z (Jan 1, 8 pm PST)". Minutes are written when there are any."""
+    local = t.astimezone(PACIFIC)
+    minutes = f":{t:%M}" if t.minute else ""
+    day = "" if local.date() == t.date() else f"{local:%b} {local.day}, "
+    clock = f"{local.hour % 12 or 12}{minutes} {'am' if local.hour < 12 else 'pm'} {local:%Z}"
+    return f"{t:%b} {t.day} {t:%H}{minutes}Z ({day}{clock})"
+
+
+def where(ft: float, alerts: list[dict]) -> str:
+    """Where a stage sits among a gauge's flood categories, as the end of a sentence: ", above minor flood
+    stage", ", below action stage"; nothing at a gauge with no category."""
+    if not alerts:
+        return ""
+    name = lambda a: f"{a['label'].lower()} {'stage' if a['label'] == 'Action' else 'flood stage'}"
+    reached = [a for a in alerts if ft >= a["ft"]]
+    return f", above {name(reached[-1])}" if reached else f", below {name(alerts[0])}"
+
+
+def summary(live: dict, alerts: list[dict], official: dict | None, flood: dict | None, now: datetime) -> str | None:
+    """A gauge's page in sentences: the newest observed stage, the peak of the official forecast in the hours
+    ahead, and the ensemble's count (flood_chance). A part with no data is left out; None with none."""
+    read = lambda t: datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    flow = lambda cfs: "" if cfs is None else f" ({cfs:,.0f} cfs)"
+    parts = []
+    seen = [s for s in zip(live.get("times", []), live.get("stage_ft", []), live.get("cfs", [])) if s[1] is not None]
+    if seen:
+        t, ft, cfs = seen[-1]
+        parts.append(f"The river was at {ft:.1f} ft{flow(cfs)} at {both_times(read(t))}{where(ft, alerts)}.")
+    hours = zip(official["times"], official["stage_ft"], official["flow_cfs"]) if official else []
+    ahead = [h for h in hours if h[1] is not None and read(h[0]) >= now]  # hours past do not count
+    if ahead:
+        t, ft, cfs = max(ahead, key=lambda h: h[1])
+        rising = ", and is still rising at its last hour" if t == ahead[-1][0] else ""
+        parts.append(
+            f"The official forecast peaks at {ft:.1f} ft{flow(cfs)} on {both_times(read(t))}{where(ft, alerts)}{rising}."
+        )
+    if flood:
+        parts.append(flood["sentence"])
+    return " ".join(parts) or None
+
+
 def issued_at(p: Path) -> datetime:
     """The issue time of a model forecast file, from its name: a day (at 00Z) or an hour."""
     return datetime.strptime(p.stem, "%Y-%m-%dT%HZ" if "T" in p.stem else "%Y-%m-%d").replace(tzinfo=UTC)
@@ -130,6 +184,7 @@ def models_latest(out: Path, lid: str, now: datetime) -> dict:
             rows = list(csv.DictReader(f))
         hourly = "time" in rows[0]  # an hourly product: each value is drawn at its hour, a daily one at its day
         models[d.name] = {
+            "label": model_label(d.name),
             "issued": p.stem,
             "dates": [r["time" if hourly else "date"] for r in rows],
             "first": "next hour" if hourly else "day 1",  # what the tile calls the first value
@@ -169,15 +224,19 @@ def flood_chance(out: Path, lid: str, alerts: list[dict], now: datetime) -> dict
     main = "Minor" if "Minor" in counts else levels[0]["label"]
     half = lambda label: 2 * counts.get(label, 0) >= len(peaks)
     stamp = lambda t: f"{t:%b} {t.day} {t:%HZ}"
+    what = f"{main.lower()} {'stage' if main == 'Action' else 'flood'}"
+    by = both_times(ahead[-1][0])
     return {
         "chance": counts[main] / len(peaks),
         "of": main.lower(),
+        "sentence": f"{counts[main]} of {len(peaks)} HEFS ensemble members reach{'es' if counts[main] == 1 else ''} {what} by {by}.",
         "tiles": [
             {
-                "label": f"Chance of {main.lower()} {'stage' if main == 'Action' else 'flood'}",
+                "label": f"Chance of {what}",
                 "value": f"{counts[main] / len(peaks):.0%}",
-                "note": f"HEFS hourly archived {stamp(known)}, members that reach each category by {stamp(ahead[-1][0])}: "
-                + " · ".join(f"{label.lower()} {n} of {len(peaks)}" for label, n in counts.items()),
+                "note": f"HEFS hourly archived {stamp(known)}, members that reach each category by {by}: "
+                + " · ".join(f"{label.lower()} {n} of {len(peaks)}" for label, n in counts.items())
+                + ". A raw count of ensemble members, not scored yet.",
                 "flag": "danger" if half("Moderate") else "warn" if half("Minor") else None,
             }
         ],
@@ -207,7 +266,7 @@ def board(gauges: list[dict]) -> dict:
     else:
         sentence = f"None of the {n} gauges is forecast to reach action stage."
     feet = lambda v, missing: missing if v is None else f"{v:.1f}"
-    hour = lambda t: f"{t:%b} {t.day} {t:%HZ}"
+    hour = lambda t: both_times(t.replace(tzinfo=UTC))
     rows = [
         {
             "cells": [
@@ -282,6 +341,7 @@ def past_forecasts(out: Path, lid: str, now: datetime) -> dict | None:
         "fans": [
             {
                 "product": product,
+                "label": model_label(product),
                 "lead": lead,
                 "times": [f"{t:%Y-%m-%dT%H:%MZ}" for t in sorted(series)],
                 **{q: [round(series[t][k]) for t in sorted(series)] for k, q in enumerate(QUANTILES)},
@@ -609,7 +669,7 @@ def versus(rows: list[dict], model: str) -> dict | None:
     ]
     return {
         "product": model,
-        "label": f"HEFS against {model}, on the forecast-days both scored",
+        "label": f"HEFS against {model_label(model)}, on the forecast-days both scored",
         "note": "QS is the quantile score in cfs: twice the mean pinball loss at the 5, 25, 50, 75 and 95% quantiles "
         "(Gneiting and Raftery 2007), lower is better; Model / HEFS under 1 means the model scored better. Skill "
         "is against climatology: 1 minus QS over the QS of day-of-year climatology on the same forecast-days. "
@@ -625,7 +685,7 @@ def versus(rows: list[dict], model: str) -> dict | None:
             "digits": 0,
             "series": [
                 {"label": "HEFS", "colour": "--cool", "values": skill(0)},
-                {"label": model, "colour": "--ml", "values": skill(1)},
+                {"label": model_label(model), "colour": "--ml", "values": skill(1)},
             ],
             "line": {"value": 0, "label": "climatology"},
         }
@@ -640,7 +700,7 @@ def scorecards(out: Path, now: datetime) -> dict:
     path = out / "scores" / "inflow_daily.csv"
     none = "No forecast-day has an observation yet; scores appear once the first forecast days pass."
     if not path.exists():
-        return {"by_lead": [], "by_point": [], "versus": [], "headline": none}
+        return {"by_lead": [], "by_point": [], "versus": [], "headline": none, "labels": {}}
     with path.open() as f:
         rows = list(csv.DictReader(f))
     newest_issue = lambda m: max((out / "forecasts" / m).glob("*/*.csv"), key=lambda p: p.stem, default=None)
@@ -650,7 +710,7 @@ def scorecards(out: Path, now: datetime) -> dict:
     lead1 = {(r["lid"], r["issue"]) for r in rows if r["product"] == "hefs" and r["lead"] == "1"}
     shared = lambda m: sum(r["product"] == m and r["lead"] == "1" and (r["lid"], r["issue"]) in lead1 for r in rows)
     headline = f"{len(lead1):,} lead-1 forecast-days scored for HEFS so far"
-    headline += "".join(f"; {m} shares {shared(m):,} of them" for m in issuing) + "."
+    headline += "".join(f"; {model_label(m)} shares {shared(m):,} of them" for m in issuing) + "."
     groups = {"by_lead": defaultdict(list), "by_point": defaultdict(list)}
     for r in rows:
         groups["by_lead"][(r["product"], int(r["lead"]))].append(r)
@@ -675,6 +735,7 @@ def scorecards(out: Path, now: datetime) -> dict:
         out_[name] = cells
     out_["versus"] = [v for m in issuing if (v := versus(rows, m))]
     out_["headline"] = headline if lead1 else none
+    out_["labels"] = {"hefs": "HEFS", **{m: model_label(m) for m in issuing}}  # what the Lab calls each product
     return out_
 
 
@@ -767,6 +828,7 @@ def build(out: Path, now: datetime) -> dict:
                     "live": {k: v for k, v in live.items() if k != "alerts"} or None,
                     "alerts": alerts,
                     "flood": flood,
+                    "summary": summary(live, alerts, official, flood, now),
                     "past": past_forecasts(out, lid, now),
                 }
             )

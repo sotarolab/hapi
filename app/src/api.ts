@@ -19,7 +19,7 @@ export interface Point {
 }
 export interface Fan { issued: string; dates: string[]; p05: number[]; p25: number[]; p50: number[]; p75: number[]; p95: number[] }
 /** `dates` holds days for a daily product and hours (ISO, UTC) for an hourly one; `first` is what site.py calls the first value. */
-export interface ModelFan { issued: string; dates: string[]; first?: string; q05: number[]; q25: number[]; q50: number[]; q75: number[]; q95: number[] }
+export interface ModelFan { label?: string; issued: string; dates: string[]; first?: string; q05: number[]; q25: number[]; q50: number[]; q75: number[]; q95: number[] }
 /** The week's hourly observed flow live.py fetched; stage only at the gauges. */
 export interface Live { source: string; times: string[]; cfs: (number | null)[]; stage_ft: (number | null)[] | null }
 /** An NWS flood category of a gauge; cfs is null where the rating curve does not reach the stage. */
@@ -42,7 +42,7 @@ export interface WeatherChart {
 export interface Weather { issued: string; times: string[]; tiles: WeatherTile[]; charts: WeatherChart[]; note: string }
 /** What one product said about the hours already past, at one lead: at each hour, the newest forecast made at
  *  least `lead` hours before it (site.py, past_forecasts). */
-export interface PastFan { product: string; lead: number; times: string[]; q05: number[]; q25: number[]; q50: number[]; q75: number[]; q95: number[] }
+export interface PastFan { product: string; label?: string; lead: number; times: string[]; q05: number[]; q25: number[]; q50: number[]; q75: number[]; q95: number[] }
 export interface Past { leads: { hours: number; label: string }[]; fans: PastFan[] }
 export interface PointData extends Point {
   obs: [string, number][]
@@ -55,6 +55,8 @@ export interface PointData extends Point {
   alerts?: Alert[]
   /** Gauges only: the chance of each flood category from the HEFS members, as a tile site.py worded. */
   flood?: { tiles: WeatherTile[] } | null
+  /** Gauges only: the page in sentences (site.py, summary); null with nothing to say. */
+  summary?: string | null
   /** Gauges only; absent in files built before site.py wrote it. */
   past?: Past | null
 }
@@ -86,7 +88,7 @@ export interface Index {
   /** Where flooding is nearest: a sentence over every gauge and a table of those near flooding, null while none is. */
   board?: { label: string; sentence: string; table: WordedTable | null }
   /** `versus` and `headline` are absent in files built before site.py wrote them. */
-  scores: { by_lead: Cell[]; by_point: Cell[]; versus?: Versus[]; headline?: string }
+  scores: { by_lead: Cell[]; by_point: Cell[]; versus?: Versus[]; headline?: string; labels?: Record<string, string> }
 }
 
 async function getJson<T>(path: string, signal: AbortSignal): Promise<T> {
