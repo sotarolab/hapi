@@ -57,6 +57,10 @@ export interface PointData extends Point {
   flood?: { tiles: WeatherTile[] } | null
   /** Gauges only: the page in sentences (site.py, summary); null with nothing to say. */
   summary?: string | null
+  /** Gauges only: the official forecast's archived issues, oldest first, each with the label and colour site.py
+   *  gave it (official_history), and the sentences under the chart (chart_note). */
+  official_history?: (Official & { label: string; colour: string })[]
+  chart_note?: string
   /** Gauges only; absent in files built before site.py wrote it. */
   past?: Past | null
 }

@@ -67,6 +67,12 @@ MODEL_LABELS = {
     "quantile_flow_hourly_v2_s0": "caudal hourly flow v2",
 }
 PACIFIC = ZoneInfo("America/Los_Angeles")
+# A gauge's chart can draw the official forecast's earlier issues: the newest HISTORY_ISSUES among the files
+# archived in the last HISTORY_DAYS days, in one hue from HISTORY_OLD (the darkest that still reads on the
+# page's ground) to HISTORY_NEW.
+HISTORY_DAYS = 7
+HISTORY_ISSUES = 12
+HISTORY_OLD, HISTORY_NEW = (23, 87, 172), (182, 213, 248)
 # What a point wears on the map, in the legend's order: a reservoir, then a gauge by the highest flood category
 # its official forecast still reaches (none, then live.CATEGORIES in order). The categories keep the order of
 # colours of the NWS's river maps (yellow, orange, red, purple), so a reader who knows those reads this one.
@@ -352,11 +358,8 @@ def past_forecasts(out: Path, lid: str, now: datetime) -> dict | None:
     }
 
 
-def official_latest(out: Path, lid: str) -> dict | None:
-    p = newest(out / "nwps_forecast" / lid, ".gz")
-    if p is None:
-        return None
-    d = json.loads(gzip.decompress(p.read_bytes()))
+def official_trace(d: dict) -> dict:
+    """One archived official forecast as the page draws it: its issue time, hours, stage and flow."""
     flow_scale = 1000 if d.get("secondaryUnits") == "kcfs" else 1
     return {
         "issued": d.get("issuedTime"),
@@ -364,6 +367,53 @@ def official_latest(out: Path, lid: str) -> dict | None:
         "stage_ft": [r.get("primary") for r in d["data"]],
         "flow_cfs": [None if r.get("secondary") is None else round(r["secondary"] * flow_scale) for r in d["data"]],
     }
+
+
+def official_latest(out: Path, lid: str) -> dict | None:
+    p = newest(out / "nwps_forecast" / lid, ".gz")
+    return None if p is None else official_trace(json.loads(gzip.decompress(p.read_bytes())))
+
+
+def official_history(out: Path, lid: str, now: datetime) -> list[dict]:
+    """How a gauge's official forecast changed: one trace per issue time among the files archived in the last
+    HISTORY_DAYS days (the archive saves a file every hour, so most repeat an issue), the newest HISTORY_ISSUES
+    of them, oldest first. Each has a label with its issue hour and a colour, darker the older."""
+    d = out / "nwps_forecast" / lid
+    since = f"{now - timedelta(days=HISTORY_DAYS):%Y%m%dT%H%M%SZ}"  # how the archive names a file
+    issues = {}
+    for p in sorted(d.glob("*.gz")) if d.is_dir() else []:
+        if p.stem >= since:
+            body = json.loads(gzip.decompress(p.read_bytes()))
+            if body.get("issuedTime"):
+                issues.setdefault(body["issuedTime"], body)
+    kept = [body for _, body in sorted(issues.items())][-HISTORY_ISSUES:]
+    mix = lambda k: tuple(round(a + (b - a) * k / max(len(kept) - 1, 1)) for a, b in zip(HISTORY_OLD, HISTORY_NEW))
+    return [
+        {
+            **official_trace(body),
+            "label": f"Official, issued {both_times(datetime.fromisoformat(body['issuedTime']))}",
+            "colour": "#{:02x}{:02x}{:02x}".format(*mix(k)),
+        }
+        for k, body in enumerate(kept)
+    ]
+
+
+def chart_note(past: bool, levels: bool, issues: int) -> str:
+    """The sentences under a point's chart, one for each thing it draws that its legend has no room to explain."""
+    note = "A band runs from the 5% to the 95% quantile of a forecast, darker from 25% to 75%, around its median."
+    if past:
+        note += " Before now, a band is what that forecast said the chosen lead ahead of each observed hour."
+    if levels:
+        note += (
+            " The flood categories are stages: the flow view draws each at its flow on the rating curve, where"
+            " the chart reaches it."
+        )
+    if issues > 1:
+        note += (
+            f" Revisions draws the {issues} newest issues of the official forecast archived in the last"
+            f" {HISTORY_DAYS} days, the oldest darkest."
+        )
+    return note
 
 
 def weather_window(out: Path, lid: str) -> tuple[Path, dict] | None:
@@ -770,6 +820,7 @@ def build(out: Path, now: datetime) -> dict:
                 {
                     **point,
                     "obs": [[d.isoformat(), v] for d, v in obs],
+                    "chart_note": chart_note(False, False, 0),
                     "hefs": hefs_latest(out, lid),
                     "models": models_latest(out, lid, now),
                     "official": None,
@@ -816,6 +867,8 @@ def build(out: Path, now: datetime) -> dict:
             }
         )
         point["status"] = {**STATUSES[1 + nearness[lid][0]], "faint": False}
+        history = official_history(out, lid, now)
+        past = past_forecasts(out, lid, now)
         (site / "points" / f"{lid}.json").write_text(
             json.dumps(
                 {
@@ -829,7 +882,9 @@ def build(out: Path, now: datetime) -> dict:
                     "alerts": alerts,
                     "flood": flood,
                     "summary": summary(live, alerts, official, flood, now),
-                    "past": past_forecasts(out, lid, now),
+                    "official_history": history,
+                    "chart_note": chart_note(past is not None, bool(alerts), len(history)),
+                    "past": past,
                 }
             )
         )

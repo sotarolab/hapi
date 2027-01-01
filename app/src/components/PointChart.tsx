@@ -40,10 +40,11 @@ const alertColour = (a: Alert) => css(a.label === 'Action' || a.label === 'Minor
 /** The point's chart in one of two views. Flow: observed daily flow with the week's hourly values, the HEFS
  *  fan (5-95 and 25-75 with its median), each model's fan the same way, the NWS official forecast as a
  *  dashed line and, where the chart's range reaches them, the flood categories at their flow. Stage (gauges): the NWS observed and official stage in feet with the flood categories as
- *  dashed levels, the way the NWS hydrograph shows them. The chart has its own time axis: it opens at `since`
+ *  dashed levels, the way the NWS hydrograph shows them. With `revisions`, either view draws the official forecast's
+ *  earlier issues under the other lines, each in the colour site.py gave it. The chart has its own time axis: it opens at `since`
  *  (epoch seconds; the whole record without it) and runs to the end of the forecasts. A click pins a box with
  *  the lines' values at that time; a dragged range or the wheel zooms, a double-click returns. */
-export function PointChart({ point, log, view = 'flow', height = 300, since, pastLead }: { point: PointData; log: boolean; view?: 'flow' | 'stage'; height?: number; since?: number; pastLead?: number }) {
+export function PointChart({ point, log, view = 'flow', height = 300, since, pastLead, revisions = false }: { point: PointData; log: boolean; view?: 'flow' | 'stage'; height?: number; since?: number; pastLead?: number; revisions?: boolean }) {
   const el = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -54,6 +55,8 @@ export function PointChart({ point, log, view = 'flow', height = 300, since, pas
     const past = point.past?.fans.filter((f) => f.lead === pastLead) ?? []
     const pastLabel = point.past?.leads.find((l) => l.hours === pastLead)?.label ?? ''
     const hour = (t: string) => Date.parse(t) / 1000
+    // The newest issue is `official`, drawn dashed below, so it is not drawn twice.
+    const older = revisions ? (point.official_history ?? []).filter((h) => h.issued !== point.official?.issued) : []
     const xs = new Set<number>()
     if (!stage) {
       point.obs.forEach(([d]) => xs.add(noon(d)))
@@ -62,6 +65,7 @@ export function PointChart({ point, log, view = 'flow', height = 300, since, pas
       past.forEach((f) => f.times.forEach((t) => xs.add(when(t))))
     }
     point.official?.times.forEach((t) => xs.add(hour(t)))
+    older.forEach((h) => h.times.forEach((t) => xs.add(hour(t))))
     point.live?.times.forEach((t) => xs.add(hour(t)))
     const x = [...xs].sort((a, b) => a - b)
     const at = new Map(x.map((v, i) => [v, i]))
@@ -76,7 +80,8 @@ export function PointChart({ point, log, view = 'flow', height = 300, since, pas
     const unit = stage ? 'ft' : 'cfs'
     const fmt = (v: number | null | undefined) => (stage ? (v == null ? '–' : v.toFixed(v < 10 ? 2 : 1)) : fmtFlow(v))
     const entries: ReadoutEntry[] = []
-    const read = (series: number, label: string, colour: string, reach: number) => entries.push({ series, label, colour, reach, format: (v) => `${fmt(v)} ${unit}` })
+    const entry = (series: number, label: string, colour: string, reach: number): ReadoutEntry => ({ series, label, colour, reach, format: (v) => `${fmt(v)} ${unit}` })
+    const read = (...a: Parameters<typeof entry>) => entries.push(entry(...a))
     const line = (label: string, colour: string, values: (number | null)[], opts: Partial<uPlot.Series> = {}, reach = HOUR) => {
       data.push(values)
       series.push({ label, stroke: colour, width: 2, spanGaps: true, points: { show: false }, ...opts })
@@ -94,6 +99,14 @@ export function PointChart({ point, log, view = 'flow', height = 300, since, pas
       read(base + 4, `${label} median`, colour, dates[0]?.length > 10 ? HOUR : DAY)
     }
     const dashed: Partial<uPlot.Series> = { width: 1.5, dash: [5, 4] }
+    // Earlier issues are drawn first, so every other line lies over them; the readout lists them last.
+    const revised = older.map((h) => {
+      const v = col()
+      h.times.forEach((t, k) => put(v, hour(t), (stage ? h.stage_ft : h.flow_cfs)[k]))
+      data.push(v)
+      series.push({ label: h.label, stroke: h.colour, width: 1.5, spanGaps: true, points: { show: false } })
+      return entry(data.length - 1, h.label, h.colour, HOUR)
+    })
     if (stage) {
       const obs = col()
       point.live?.times.forEach((t, k) => put(obs, hour(t), point.live!.stage_ft?.[k]))
@@ -126,6 +139,7 @@ export function PointChart({ point, log, view = 'flow', height = 300, since, pas
         line('NWS official', css('--official'), off, dashed)
       }
     }
+    entries.push(...revised)
     // The flood categories are stages: the flow view draws each at its flow on the rating curve, where it has one.
     const levels = (point.alerts ?? []).flatMap((a) => {
       const at = stage ? a.ft : a.cfs
@@ -188,7 +202,7 @@ export function PointChart({ point, log, view = 'flow', height = 300, since, pas
     const ro = new ResizeObserver(() => u.setSize({ width: host.clientWidth, height }))
     ro.observe(host)
     return () => { ro.disconnect(); u.destroy() }
-  }, [point, log, view, height, since, pastLead])
+  }, [point, log, view, height, since, pastLead, revisions])
 
   return <div className="chart" ref={el} />
 }
