@@ -126,7 +126,8 @@ script and stay scored.
 Step 3: `site.py` digests the archive into `data/site/` (points, the newest fans, the scorecards, the weather
 panel) and `app/` is the page that reads it, in three tabs: Forecast, Satellite and Lab. It opens on the gauge
 whose official forecast reaches the highest flood category, when one does. It has a map of the points with radar
-and satellite overlays, each point's
+and satellite overlays, where a gauge is coloured by the highest flood category its official forecast reaches
+(the legend is under the map), each point's
 observed inflow with the HEFS fan, the model fans and the NWS official forecast, at a gauge the chance of flood
 from the HEFS members and the flood categories, its weather and AR scale, satellite and radar loops, and a Lab
 tab with the record, HEFS against each model on the forecast-days both scored, and each product's scorecards.

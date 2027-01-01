@@ -60,6 +60,21 @@ QUANTILES = ["q05", "q25", "q50", "q75", "q95"]
 # official forecast beside it (111 hours on 2026-12-29), so the two describe the same storm. It counts from
 # the build time, not the file's: a new file comes once or twice a day, and an hour already past is no chance.
 FLOOD_DAYS = 5
+# What a point wears on the map, in the legend's order: a reservoir, then a gauge by the highest flood category
+# its official forecast still reaches (none, then live.CATEGORIES in order). The categories keep the order of
+# colours of the NWS's river maps (yellow, orange, red, purple), so a reader who knows those reads this one.
+STATUSES = [
+    {"label": "Reservoir", "colour": "#4f7cff", "shape": "square"},
+    {"label": "No flood forecast", "colour": "#9a9890", "shape": "circle"},
+    {"label": "Action", "colour": "#f2c14e", "shape": "circle"},
+    {"label": "Minor", "colour": "#ff9d2e", "shape": "circle"},
+    {"label": "Moderate", "colour": "#e5484d", "shape": "circle"},
+    {"label": "Major", "colour": "#c45cf2", "shape": "circle"},
+]
+LEGEND_NOTE = (
+    "A gauge's colour is the highest NWS flood category its official forecast reaches in the hours ahead. "
+    "A faint square is a reservoir that is archived but not scored."
+)
 # The colour steps of the IVT map: the peak-IVT thresholds of the AR scale (ar_scale.py), from the floor of AR
 # conditions up. Below the first step the map shows nothing.
 IVT_STEPS = [(250, "#3f73d8"), (500, "#35b3a0"), (750, "#f1c642"), (1000, "#f08a3c"), (1250, "#e2457c")]
@@ -631,6 +646,7 @@ def build(out: Path, now: datetime) -> dict:
             "cdec": SCORED.get(lid),
             "scored": lid in SCORED,
             "note": "negative computed inflows at low flow; archived, not scored" if lid in NOISY else None,
+            "status": {**STATUSES[0], "faint": lid not in SCORED},
         }
         points.append(point)
         (site / "points" / f"{lid}.json").write_text(
@@ -669,6 +685,7 @@ def build(out: Path, now: datetime) -> dict:
         peak = max((v for t, v in stages if v is not None and t >= hour), default=None)  # hours past do not count
         reached = [CATEGORIES.index(a["label"].lower()) + 1 for a in alerts if peak is not None and peak >= a["ft"]]
         nearness[lid] = (max(reached, default=0), flood["chance"] if flood else 0)
+        point["status"] = {**STATUSES[1 + nearness[lid][0]], "faint": False}
         (site / "points" / f"{lid}.json").write_text(
             json.dumps(
                 {
@@ -695,6 +712,7 @@ def build(out: Path, now: datetime) -> dict:
         "points": points,
         # the gauge the page opens on: the one nearest to flooding, none while every gauge is clear
         "featured": featured if featured and nearness[featured] > (0, 0) else None,
+        "legend": {"items": STATUSES, "note": LEGEND_NOTE},
         "scores": scorecards(out, now),
     }
     (site / "index.json").write_text(json.dumps(index))
