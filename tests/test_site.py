@@ -1,7 +1,7 @@
 import gzip
 import importlib.util
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from test_score import (
@@ -340,6 +340,71 @@ def test_the_map_legend_lists_each_status_once_in_order(tmp_path):
     assert "official forecast" in index["legend"]["note"]
     worn = [{k: v for k, v in p["status"].items() if k != "faint"} for p in index["points"]]
     assert all(w in items for w in worn) and items[5] in worn
+
+
+def official_file(folder: Path, lid: str, archived: datetime, issued: datetime, peak_ft: float):
+    """One file of the hourly archive of a gauge's official forecast: the issue in force when it was fetched."""
+    (folder / "nwps_forecast" / lid).mkdir(parents=True, exist_ok=True)
+    body = {
+        "issuedTime": f"{issued:%Y-%m-%dT%H:%M:%SZ}",
+        "data": [{"validTime": "2026-12-20T00:00:00Z", "primary": peak_ft, "secondary": peak_ft * 100}],
+    }
+    (folder / "nwps_forecast" / lid / f"{archived:%Y%m%dT%H%M%SZ}.gz").write_bytes(
+        gzip.compress(json.dumps(body).encode())
+    )
+
+
+def test_official_history_keeps_one_trace_per_issue(tmp_path):
+    first, second = datetime(2026, 12, 1, 3, tzinfo=UTC), datetime(2026, 12, 1, 9, tzinfo=UTC)
+    for h in range(4, 9):  # five hourly files of the first issue, then two of the second
+        official_file(tmp_path, "GUEC1", datetime(2026, 12, 1, h, 40, tzinfo=UTC), first, 20.0)
+    for h in (9, 10):
+        official_file(tmp_path, "GUEC1", datetime(2026, 12, 1, h, 40, tzinfo=UTC), second, 25.0)
+    history = site.official_history(tmp_path, "GUEC1", NOON)
+    assert [(t["issued"], t["stage_ft"], t["flow_cfs"]) for t in history] == [
+        ("2026-12-01T03:00:00Z", [20.0], [2000]),
+        ("2026-12-01T09:00:00Z", [25.0], [2500]),
+    ]
+    assert history[1]["label"] == "Official, issued Dec 1 09Z (1 am PST)"
+    assert site.official_history(tmp_path, "HOPC1", NOON) == []  # nothing archived
+
+
+def test_official_history_keeps_the_newest_twelve_oldest_first(tmp_path):
+    for k in range(14):  # 14 issues, six hours apart, each archived 40 minutes after it was issued
+        issued = datetime(2026, 11, 27, tzinfo=UTC) + timedelta(hours=6 * k)
+        official_file(tmp_path, "GUEC1", issued + timedelta(minutes=40), issued, 10.0 + k)
+    now = datetime(2026, 11, 30, 12, tzinfo=UTC)
+    history = site.official_history(tmp_path, "GUEC1", now)
+    assert [t["stage_ft"][0] for t in history] == [12.0 + k for k in range(12)]  # the two oldest are dropped
+    light = [sum(int(t["colour"][i : i + 2], 16) for i in (1, 3, 5)) for t in history]
+    assert light == sorted(light) and len(set(light)) == 12  # one hue, darker the older
+    latest = site.official_latest(tmp_path, "GUEC1")
+    assert {k: history[-1][k] for k in latest} == latest
+    one = site.official_history(tmp_path, "GUEC1", datetime(2026, 12, 6, 23, tzinfo=UTC))
+    assert len(one) == 2 and one[0]["colour"] != one[1]["colour"]
+
+
+def test_official_history_reads_the_last_seven_days(tmp_path):
+    old = NOON - timedelta(days=8)
+    official_file(tmp_path, "GUEC1", old, old, 20.0)
+    official_file(tmp_path, "GUEC1", NOON - timedelta(days=6), NOON - timedelta(days=6), 25.0)
+    assert [t["stage_ft"] for t in site.official_history(tmp_path, "GUEC1", NOON)] == [[25.0]]
+    site.build(tmp_path, NOON)
+    point = json.loads((tmp_path / "site" / "points" / "GUEC1.json").read_text())
+    assert [t["stage_ft"] for t in point["official_history"]] == [[25.0]]
+
+
+def test_the_chart_note_counts_the_revisions_a_gauge_can_draw(tmp_path):
+    for k in range(3):
+        issued = NOON - timedelta(hours=6 * k)
+        official_file(tmp_path, "GUEC1", issued, issued, 20.0 + k)
+    official_file(tmp_path, "HOPC1", NOON, NOON, 20.0)
+    site.build(tmp_path, NOON)
+    note = lambda lid: json.loads((tmp_path / "site" / "points" / f"{lid}.json").read_text())["chart_note"]
+    assert "Revisions draws the 3 newest issues" in note("GUEC1")
+    assert "Revisions" not in note("HOPC1")  # one issue: nothing to compare, and the page hides the button
+    assert "rating curve" not in note("SHDC1")  # a reservoir has no flood stages
+    assert "rating curve" in site.chart_note(False, True, 0) and "Before now" in site.chart_note(True, False, 0)
 
 
 def test_an_hour_is_given_in_pacific_time_beside_utc():
