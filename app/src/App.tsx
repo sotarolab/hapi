@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, type PointData } from './api'
-import { LabPane } from './components/LabPane'
+import { LabPane, Worded } from './components/LabPane'
 import { MODEL_VARS, PointChart, category, latest } from './components/PointChart'
 import { PointMap } from './components/PointMap'
 import { SkyPane } from './components/SatellitePane'
@@ -69,6 +69,12 @@ export default function App() {
             <PointMap points={points} legend={index.data?.legend} selected={current} onSelect={pick} tick={tick} />
           </aside>
           <main className="detail">
+            {index.data?.board && (
+              <details className="card board" open>
+                <summary><h2>{index.data.board.label}</h2><span className="headline">{index.data.board.sentence}</span></summary>
+                {index.data.board.table && <><Worded table={index.data.board.table} onPick={pick} /><p className="note">{index.data.board.table.note}</p></>}
+              </details>
+            )}
             {point.data && here
               ? <PointDetail point={point.data} stage={stage} onStage={(v) => setView({ tab, lid, stage: v })} />
               : <p className="note card">{point.error ?? 'Loading…'}</p>}
