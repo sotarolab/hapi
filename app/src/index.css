@@ -34,6 +34,17 @@ header.top .sub { font-size: 12px; color: var(--dim); }
 .rail .picker select { width: 100%; max-width: none; }
 /* The IVT layer: its button and time bar sit over the map, and the map takes the page's width while it is on. */
 .mapbox { position: relative; }
+/* A point on the map and in its legend: a square or a circle in the colour site.py chose; the selected one is ringed. */
+.pt i { display: block; box-sizing: border-box; width: 100%; height: 100%; border: 1.5px solid rgba(15, 17, 20, .85); }
+.pt.circle i { border-radius: 50%; }
+.pt.faint i { opacity: .4; }
+/* The ring and the growth go on the inner mark: Leaflet places the outer one with a transform, which a scale would move. */
+.pt.on i { box-shadow: 0 0 0 2.5px var(--obs); scale: 1.25; }
+.maplegend .legend { margin-top: 0; gap: 6px 12px; }
+.maplegend .legend span { display: inline-flex; align-items: center; gap: 5px; }
+.maplegend .legend .pt { width: 10px; height: 10px; }
+.maplegend .legend .pt i { display: block; width: 100%; height: 100%; margin: 0; }  /* over `.legend i`, a line */
+.maplegend .note { margin: 6px 0 0; }
 .ivt-toggle { position: absolute; left: 10px; bottom: 56px; z-index: 1000; }
 .ivtbar { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 1000; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; max-width: calc(100% - 220px); padding: 8px 12px; background: rgba(15, 17, 20, .86); border: 1px solid var(--rule); border-radius: 8px; font: 11px var(--mono); color: var(--ink); }
 .ivt-slider { position: relative; flex: 1 1 220px; min-width: 160px; }

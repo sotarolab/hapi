@@ -2,6 +2,8 @@
 export const DATA_BASE: string =
   import.meta.env.VITE_DATA_BASE ?? 'https://raw.githubusercontent.com/sotarolab/hapi/data/data/site'
 
+/** What a point wears on the map, and one entry of the map's legend: site.py chooses label, colour and shape. */
+export interface Status { label: string; colour: string; shape: 'square' | 'circle'; faint?: boolean }
 export interface Point {
   lid: string
   kind: 'reservoir' | 'gauge'
@@ -12,6 +14,8 @@ export interface Point {
   usgs?: string
   scored: boolean
   note?: string | null
+  /** Absent in files built before site.py wrote it. */
+  status?: Status
 }
 export interface Fan { issued: string; dates: string[]; p05: number[]; p25: number[]; p50: number[]; p75: number[]; p95: number[] }
 /** `dates` holds days for a daily product and hours (ISO, UTC) for an hourly one; `first` is what site.py calls the first value. */
@@ -78,6 +82,7 @@ export interface Index {
   points: Point[]
   /** The gauge nearest to flooding, where the page opens; null while every gauge is clear. */
   featured?: string | null
+  legend?: { items: Status[]; note: string }
   /** `versus` and `headline` are absent in files built before site.py wrote them. */
   scores: { by_lead: Cell[]; by_point: Cell[]; versus?: Versus[]; headline?: string }
 }

@@ -134,7 +134,7 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-  IDX["site/index.json<br/>points, record, scorecards,<br/>the gauge nearest to flooding"] --> MAP["rail: point picker and map;<br/>the page opens on that gauge"]
+  IDX["site/index.json<br/>points and their flood status, record,<br/>scorecards, the gauge nearest to flooding"] --> MAP["rail: point picker, map and its legend;<br/>the page opens on that gauge"]
   IDX --> LAB["Lab: the record, HEFS against each model<br/>on the forecast-days both scored (chart and tables<br/>worded by site.py), scorecard by lead, by point"]
   PT["site/points/(point).json"] --> TILES["tiles: observed, hourly, HEFS, model, official peak,<br/>chance of flood at a gauge"]
   PT --> CHART["chart card, flow view: observed daily and hourly,<br/>HEFS fan, model fans, official forecast,<br/>flood categories at their flow where the chart reaches them.<br/>Stage view at a gauge: observed and official stage,<br/>flood categories as dashed levels"]
@@ -158,7 +158,7 @@ pane, for instance, draws whatever tiles and series `site.py` wrote, with their 
 | `score.py` | Observations, fair CRPS, one quantile score for every product, 90% coverage, persistence and climatology baselines, leads 1 to 14 |
 | `retro.py` | Past HEFS issues from CNRFC's dated archive into a hindcast folder that `score.py` scores unchanged |
 | `live.py` | Hourly flow and flood categories, read off the NWS rating curve |
-| `site.py` | Everything the page shows, as data: the fans, the tiles, a gauge's chance of flood, the gauge the page opens on, the scorecards and HEFS against each model |
+| `site.py` | Everything the page shows, as data: the fans, the tiles, a gauge's chance of flood, each point's colour on the map and the legend, the gauge the page opens on, the scorecards and HEFS against each model |
 | `provenance.py` | The two rules of the record, never revise and before the outcome, checked from the `data` branch's git history |
 | `app/` | Vite, React, Leaflet and uPlot; the map, one chart per point, the panes, the scorecards |
 | `tests/` | One test file per script; the page has its own Vitest suite |

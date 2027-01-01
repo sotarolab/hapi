@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { api, type Point } from '../api'
+import { api, type Index, type Point } from '../api'
 import type { IvtField } from '../lib/ivt'
 import { ivtLayer } from './IvtLayer'
 
@@ -80,16 +80,24 @@ function refresh(layer: Overlay) {
   else { (layer.options as { t?: number }).t = t; layer.redraw() }
 }
 
-/** Every point on one map: reservoirs in blue, flood gauges in orange, the selected one ringed in white.
+/** A point's mark: the shape and colour site.py gave it, a grey circle for a file built before it did. */
+function mark(p: Point): L.DivIcon {
+  const dot = document.createElement('i')
+  dot.style.background = p.status?.colour ?? css('--official')
+  return L.divIcon({ className: `pt ${p.status?.shape ?? 'circle'}${p.status?.faint ? ' faint' : ''}`, html: dot, iconSize: [12, 12] })
+}
+
+/** Every point on one map, each in the shape and colour of its status (site.py writes both, and the legend
+ *  under the map), the selected one ringed in white.
  *  A click selects; the view is fitted once to the whole set and then left alone. Radar and satellite
  *  overlays can be switched on from the top right corner and advance with the app's refresh (`tick`); the
  *  button at the bottom left plays the last 50 minutes of radar. The IVT button lays the field site.py wrote
  *  over the northeast Pacific as moving particles, with a time bar, and widens the map to the page while on.
  *  The map takes the size of its container. */
-export function PointMap({ points, selected, onSelect, tick = 0 }: { points: Point[]; selected: string | null; onSelect: (lid: string) => void; tick?: number }) {
+export function PointMap({ points, legend, selected, onSelect, tick = 0 }: { points: Point[]; legend?: Index['legend']; selected: string | null; onSelect: (lid: string) => void; tick?: number }) {
   const el = useRef<HTMLDivElement>(null)
   const map = useRef<L.Map | null>(null)
-  const markers = useRef<Map<string, L.CircleMarker>>(new Map())
+  const markers = useRef<Map<string, L.Marker>>(new Map())
   const overlays = useRef<Record<string, Overlay> | null>(null)
   const select = useRef(onSelect)
   select.current = onSelect
@@ -124,9 +132,8 @@ export function PointMap({ points, selected, onSelect, tick = 0 }: { points: Poi
     markers.current.clear()
     const bounds: L.LatLngTuple[] = []
     for (const p of points) {
-      const colour = css(p.kind === 'reservoir' ? '--cool' : '--hot')
-      const mk = L.circleMarker([p.lat, p.lon], { radius: 6, color: colour, weight: 1.5, fillColor: colour, fillOpacity: p.scored ? 0.85 : 0.35 })
-        .bindTooltip(`${p.name} · ${p.lid}`, { direction: 'top', offset: [0, -6] })
+      const mk = L.marker([p.lat, p.lon], { icon: mark(p), alt: p.name })
+        .bindTooltip(`${p.name} · ${p.lid}${p.status ? ` · ${p.status.label}` : ''}`, { direction: 'top', offset: [0, -6] })
         .on('click', () => select.current(p.lid))
         .addTo(m)
       markers.current.set(p.lid, mk)
@@ -175,13 +182,14 @@ export function PointMap({ points, selected, onSelect, tick = 0 }: { points: Poi
   useEffect(() => {
     markers.current.forEach((mk, lid) => {
       const on = lid === selected
-      mk.setStyle({ color: on ? css('--obs') : (mk.options.fillColor as string), weight: on ? 2.5 : 1.5, radius: on ? 8 : 6 })
-      if (on) mk.bringToFront()
+      mk.getElement()?.classList.toggle('on', on)
+      mk.setZIndexOffset(on ? 1000 : 0)
     })
   }, [selected, points])
 
   const shown = ivtOn && ivt
   return (
+    <>
     <div className="mapbox">
       <div className="map" ref={el} />
       <button className="radar-play ivt-toggle" onClick={() => setIvtOn((on) => !on)}>{ivtOn ? '■ IVT' : '▶ IVT'}</button>
@@ -202,5 +210,12 @@ export function PointMap({ points, selected, onSelect, tick = 0 }: { points: Poi
         </div>
       )}
     </div>
+    {legend && (
+      <div className="maplegend">
+        <div className="legend">{legend.items.map((s) => <span key={s.label}><b className={`pt ${s.shape}`}><i style={{ background: s.colour }} /></b>{s.label}</span>)}</div>
+        <p className="note">{legend.note}</p>
+      </div>
+    )}
+    </>
   )
 }

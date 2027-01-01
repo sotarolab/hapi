@@ -293,17 +293,50 @@ def test_flood_chance_stops_five_days_ahead(tmp_path):
     assert tile["value"] == "50%" and "by Nov 23 03Z" in tile["note"]
 
 
-def test_featured_is_the_gauge_nearest_to_flooding(tmp_path):
-    def gauge(lid: str, peak_ft: float):
-        (tmp_path / "live").mkdir(exist_ok=True)
-        (tmp_path / "live" / f"{lid}.json").write_text(json.dumps({"alerts": ALERTS}))
-        (tmp_path / "nwps_forecast" / lid).mkdir(parents=True, exist_ok=True)
-        body = {
-            "issuedTime": "2026-11-18T03:00:00Z",
-            "data": [{"validTime": "2026-11-18T06:00:00Z", "primary": peak_ft}],
-        }
-        (tmp_path / "nwps_forecast" / lid / "20261118T034000Z.gz").write_bytes(gzip.compress(json.dumps(body).encode()))
+def official_peak(folder: Path, lid: str, peak_ft: float):
+    """A gauge with ALERTS as its flood stages and one official forecast, issued 03Z, that peaks at 06Z."""
+    (folder / "live").mkdir(exist_ok=True)
+    (folder / "live" / f"{lid}.json").write_text(json.dumps({"alerts": ALERTS}))
+    (folder / "nwps_forecast" / lid).mkdir(parents=True, exist_ok=True)
+    body = {"issuedTime": "2026-11-18T03:00:00Z", "data": [{"validTime": "2026-11-18T06:00:00Z", "primary": peak_ft}]}
+    (folder / "nwps_forecast" / lid / "20261118T034000Z.gz").write_bytes(gzip.compress(json.dumps(body).encode()))
 
+
+def test_a_gauge_wears_the_category_its_official_forecast_reaches(tmp_path):
+    official_peak(tmp_path, "GUEC1", 33.0)  # above minor (32 ft), below moderate (37 ft)
+    official_peak(tmp_path, "HOPC1", 28.0)  # below action (29 ft)
+    status = lambda now: {p["lid"]: p["status"] for p in site.build(tmp_path, now)["points"]}
+    before = status(datetime(2026, 11, 18, 4, tzinfo=UTC))
+    assert before["GUEC1"] == {"label": "Minor", "colour": "#ff9d2e", "shape": "circle", "faint": False}
+    assert before["HOPC1"]["label"] == "No flood forecast"
+    assert before["HEAC1"]["label"] == "No flood forecast"  # a gauge with no official forecast at all
+    assert json.loads((tmp_path / "site" / "points" / "GUEC1.json").read_text())["status"]["label"] == "Minor"
+    assert status(datetime(2026, 11, 18, 7, tzinfo=UTC))["GUEC1"]["label"] == "No flood forecast"  # the peak is past
+
+
+def test_a_reservoir_has_the_neutral_status(tmp_path):
+    index = site.build(tmp_path, datetime(2026, 11, 18, 4, tzinfo=UTC))
+    reservoirs = {p["lid"]: p for p in index["points"] if p["kind"] == "reservoir"}
+    first = index["legend"]["items"][0]
+    assert first["label"] == "Reservoir" and first["shape"] == "square"
+    assert all(p["status"] == {**first, "faint": not p["scored"]} for p in reservoirs.values())
+    assert not reservoirs["LAMC1"]["status"]["faint"] and any(p["status"]["faint"] for p in reservoirs.values())
+
+
+def test_the_map_legend_lists_each_status_once_in_order(tmp_path):
+    official_peak(tmp_path, "GUEC1", 45.0)  # above major
+    index = site.build(tmp_path, datetime(2026, 11, 18, 4, tzinfo=UTC))
+    items = index["legend"]["items"]
+    assert [i["label"] for i in items] == ["Reservoir", "No flood forecast", "Action", "Minor", "Moderate", "Major"]
+    assert [i["label"].lower() for i in items[2:]] == site.CATEGORIES  # a category added in live.py needs a colour here
+    assert len({i["colour"] for i in items}) == len(items) and all(i["shape"] in ("square", "circle") for i in items)
+    assert "official forecast" in index["legend"]["note"]
+    worn = [{k: v for k, v in p["status"].items() if k != "faint"} for p in index["points"]]
+    assert all(w in items for w in worn) and items[5] in worn
+
+
+def test_featured_is_the_gauge_nearest_to_flooding(tmp_path):
+    gauge = lambda lid, peak_ft: official_peak(tmp_path, lid, peak_ft)
     now = datetime(2026, 11, 18, 4, tzinfo=UTC)
     gauge("GUEC1", 28.0)
     assert site.build(tmp_path, now)["featured"] is None  # no category reached, no chance
