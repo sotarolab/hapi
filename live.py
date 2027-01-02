@@ -15,7 +15,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from archive import FLOOD, INFLOW, fetch
+from archive import FLOOD, INFLOW, fetch, save
 
 LIVE_DAYS = 7
 WINDOW = 24  # hours in the reservoir mean
@@ -162,15 +162,20 @@ def update_live(out: Path, now: datetime) -> int:
         bodies = [fetch(NWPS.format(lid=lid) + suffix) for suffix in ("/stageflow/observed", "", "/ratings")]
         try:
             obs, gauge, rating = (json.loads(b or b"") for b in bodies)  # a failed fetch reads as bad JSON
+            curve = [(r["stage"], r["flow"]) for r in rating.get("data", [])]
             live = {
                 "source": f"NWS observed at {lid}",
                 **nwps_observed(obs),
-                "alerts": alerts(gauge, [(r["stage"], r["flow"]) for r in rating.get("data", [])]),
+                "alerts": alerts(gauge, curve),
             }
         except (KeyError, TypeError, ValueError) as e:
             failed += 1
             print(f"BAD PAYLOAD nwps {lid}: {e}", file=sys.stderr)
             continue
+        if (
+            curve
+        ):  # the curve as NWS gave it, kept each time it changes: site.py turns a forecast flow into a stage with it
+            save(out, lid, "nwps_rating", bodies[2] or b"", now)
         record(out, lid, live, now)
         (d / f"{lid}.json").write_text(json.dumps(since(live, start.strftime("%Y-%m-%dT%H:%M:%SZ"))))
     return failed

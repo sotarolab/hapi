@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
 import { api, type PointData } from './api'
 import { LabPane, Worded } from './components/LabPane'
-import { MODEL_VARS, PointChart, category, latest } from './components/PointChart'
+import { MODEL_VARS, PointChart } from './components/PointChart'
 import { PointMap } from './components/PointMap'
 import { SkyPane } from './components/SatellitePane'
 import { WeatherLegend, WeatherPlot, WeatherTiles } from './components/WeatherPane'
 import { useFetch } from './hooks/useFetch'
-import { dayLabel, fmtFlow, recordDay } from './lib/skill'
+import { recordDay } from './lib/skill'
 
 const TABS = [{ id: 'forecast', label: 'Forecast' }, { id: 'sky', label: 'Satellite' }, { id: 'lab', label: 'Lab' }] as const
 type Tab = (typeof TABS)[number]['id']
@@ -115,13 +115,9 @@ function PointDetail({ point, stage: wantStage, onStage }: { point: PointData; s
   const past = point.past ?? null
   const lead = pastLead ?? past?.leads[0]?.hours
   const issues = point.official_history ?? []
-  const last = point.obs.at(-1)
   const alerts = point.alerts ?? []
   const hasStage = point.kind === 'gauge' && (point.live?.stage_ft?.some((v) => v != null) ?? false)
   const stage = hasStage && wantStage
-  const now = point.live ? latest(point.live) : null
-  const peak = point.official ? Math.max(...point.official.flow_cfs.filter((v): v is number => v != null), 0) : null
-  const where = (cfs: number | null) => { const c = category(cfs, alerts); return c ? ` · ${c}` : '' }
   return (
     <>
       <div className="head">
@@ -142,11 +138,8 @@ function PointDetail({ point, stage: wantStage, onStage }: { point: PointData; s
       </div>
       {point.summary && <p className="summary">{point.summary}</p>}
       <div className="tiles">
-        {last && <div className="tile"><span className="eyebrow">Observed {dayLabel(last[0])}</span><b className="num">{fmtFlow(last[1])} cfs</b><p className="note">CDEC daily mean inflow</p></div>}
-        {now && <div className="tile"><span className="eyebrow">Hourly, {now.when}</span><b className="num">{fmtFlow(now.cfs)} cfs</b><p className="note">{point.live!.source}{where(now.cfs)}</p></div>}
-        {point.hefs_tile && <WeatherTiles weather={{ tiles: [point.hefs_tile] }} />}
-        {models.map(([name, m], i) => <div key={name} className="tile"><span className="eyebrow" style={{ color: `var(${MODEL_VARS[i % MODEL_VARS.length]})` }}>{m.label ?? name}, {m.first ?? 'day 1'}</span><b className="num">{fmtFlow(m.q50[0])} cfs</b><p className="note">5-95%: {fmtFlow(m.q05[0])} to {fmtFlow(m.q95[0])} · issued {m.issued}</p></div>)}
-        {point.official && <div className="tile"><span className="eyebrow">NWS official peak</span><b className="num">{fmtFlow(peak)} cfs</b><p className="note">issued {point.official.issued?.slice(0, 16)}Z{where(peak)}</p></div>}
+        <WeatherTiles weather={{ tiles: point.tiles ?? [] }} />
+        {models.map(([name, m], i) => m.tile && <div key={name} className="tile"><span className="eyebrow" style={{ color: `var(${MODEL_VARS[i % MODEL_VARS.length]})` }}>{m.tile.label}</span><b className="num">{m.tile.value}</b><p className="note">{m.tile.note}</p></div>)}
         {point.flood && <WeatherTiles weather={point.flood} />}
       </div>
       {point.weather && <div className="tiles"><WeatherTiles weather={point.weather} /></div>}

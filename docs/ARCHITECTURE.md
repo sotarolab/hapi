@@ -78,7 +78,7 @@ sequenceDiagram
   W->>D: weather/ (a point only when its newest file is 5 h old)
   F->>D: ivt_gfs/ (a forecast cycle only when NOAA has posted a new one)
   S->>D: cdec_inflow/ refreshed, scores/inflow_daily.csv rewritten
-  L->>D: live/(point).json rewritten (hourly flow, flood categories), gauge_obs/ appended
+  L->>D: live/(point).json rewritten (hourly flow, flood categories), gauge_obs/ appended, nwps_rating/ (a curve only when it changed)
   B->>D: site/index.json, site/points/(point).json, site/ivt.json rewritten
   Note over A,D: one commit per run; a run that changes nothing commits nothing
 ```
@@ -128,6 +128,7 @@ flowchart TB
 | `scores/` | `score.py` | One row per scored forecast day, product, point and lead |
 | `live/` | `live.py` | The week's hourly flow per point and each gauge's flood categories in cfs |
 | `gauge_obs/` | `live.py` | The gauges' observed flow and stage for good, one file per gauge and day; each value as first seen and every revision |
+| `nwps_rating/` | `live.py` | Each gauge's NWS rating curve (stage in ft against flow in cfs) as NWS gave it, a new file each time it changes; `site.py` turns a forecast flow into a stage with the newest |
 | `site/` | `site.py` | The JSON the page reads: `index.json`, `points/<point>.json` and `ivt.json` |
 
 ## What the page draws from
@@ -158,7 +159,7 @@ pane, for instance, draws whatever tiles and series `site.py` wrote, with their 
 | `contract.py` | The rules a model forecast file and its manifest meet, and their check |
 | `score.py` | Observations, fair CRPS, one quantile score for every product, 90% coverage, persistence and climatology baselines, leads 1 to 14 |
 | `retro.py` | Past HEFS issues from CNRFC's dated archive into a hindcast folder that `score.py` scores unchanged |
-| `live.py` | Hourly flow and flood categories, read off the NWS rating curve |
+| `live.py` | Hourly flow and flood categories, read off the NWS rating curve; the curve itself, archived when it changes |
 | `site.py` | Everything the page shows, as data: the fans, the tiles, a gauge's chance of flood, each point's colour on the map and the legend, the board of gauges nearest to flooding, a gauge's earlier official forecasts (the newest 12 issues of the last 7 days), the gauge the page opens on, the scorecards and HEFS against each model |
 | `provenance.py` | The two rules of the record, never revise and before the outcome, checked from the `data` branch's git history |
 | `app/` | Vite, React, Leaflet and uPlot; the map, one chart per point, the panes, the scorecards |

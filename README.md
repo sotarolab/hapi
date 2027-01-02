@@ -88,7 +88,7 @@ and stopped. Each model's retrospective skill is in that package; the live score
     python weather.py          # writes data/weather/<point>/<UTC time>.gz: the weather forecast at each point
     python ivt_field.py        # writes data/ivt_gfs/<cycle>.gz: the GFS IVT field, once per forecast cycle
     python score.py            # refreshes data/cdec_inflow/<station>.csv, writes data/scores/inflow_daily.csv
-    python live.py             # writes data/live/<point>.json and appends to data/gauge_obs/
+    python live.py             # writes data/live/<point>.json, appends to data/gauge_obs/, keeps data/nwps_rating/
     python site.py             # writes data/site/: what the page reads
     python provenance.py <clone of the data branch>   # checks the two rules from its commit history
     python retro.py hindcast 2015-10-01 2025-09-30 && python score.py hindcast   # past HEFS issues, scored apart
@@ -110,7 +110,9 @@ the forecast, with the legend.
 
 Live: `live.py` rewrites `data/live/<lid>.json` every run with the week's hourly observed flow at each point
 (at the reservoirs a centred 24-hour mean of CDEC's hourly computed inflow, written only where the hourly values vary less than their mean; at the gauges the NWS observed series) and each gauge's NWS flood
-categories in cfs, read off the gauge's NWS rating curve.
+categories in cfs, read off the gauge's NWS rating curve. The curve itself is kept under
+`data/nwps_rating/<gauge>/`, a new file each time NWS changes it; `site.py` reads the newest to give a forecast
+flow as a stage in feet on a gauge's tiles.
 
 Observations as published: the feeds revise their values, so two logs keep what was first published. `score.py`
 appends to `data/cdec_inflow_log/<station>.csv` each day's inflow the first time it appears and each time it
