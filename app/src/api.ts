@@ -53,6 +53,9 @@ export interface PointData extends Point {
   obs: [string, number][]
   /** A reservoir's fan is daily (dates are days); a gauge's is hourly, after the build time (dates are hours). */
   hefs: Fan | null
+  /** Lines the flow chart draws beside the observed flow, each labelled and coloured by site.py (a CSS token):
+   *  a reservoir's hourly outflow. Absent in files built before it. */
+  lines?: { label: string; colour: string; times: string[]; values: (number | null)[] }[]
   /** The point's flow tiles as site.py worded them (gauge_tiles, reservoir_tiles); absent in files built before it. */
   tiles?: WeatherTile[]
   models: Record<string, ModelFan>

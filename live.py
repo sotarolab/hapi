@@ -24,6 +24,12 @@ CDEC_HOURLY = (
     "&dur_code=H&Start={start:%Y-%m-%d}&End={end:%Y-%m-%d}"
 )
 NWPS = "https://api.water.noaa.gov/nwps/v1/gauges/{lid}"
+CDEC_JSON = (
+    "https://cdec.water.ca.gov/dynamicapp/req/JSONDataServlet?Stations={stations}&SensorNums={sensors}"
+    "&dur_code={dur}&Start={start:%Y-%m-%d}&End={end:%Y-%m-%d}"
+)
+OUTFLOW, STORAGE, TOP = 23, 15, 94  # CDEC sensors: outflow (cfs), storage (af), top of conservation storage (af)
+TOP_DAYS = 14  # how far back the newest daily top of conservation is looked for; CDEC posts it two or three days late
 CATEGORIES = ["action", "minor", "moderate", "major"]
 
 
@@ -130,6 +136,55 @@ def record(out: Path, lid: str, obs: dict, now: datetime) -> int:
     return added
 
 
+def cdec_series(body: bytes | None) -> dict[tuple[str, int], dict[datetime, float]]:
+    """{(station, sensor): {UTC time: value}} from CDEC's JSON. CDEC stamps PST all year, so UTC is eight
+    hours later; a missing value comes as null or as a negative marker and is left out."""
+    series: dict[tuple[str, int], dict[datetime, float]] = {}
+    for r in json.loads(body or b""):
+        if r["value"] is not None and r["value"] >= 0:
+            t = datetime.strptime(r["date"], "%Y-%m-%d %H:%M").replace(tzinfo=UTC) + timedelta(hours=8)
+            series.setdefault((r["stationId"], r["SENSOR_NUM"]), {})[t] = r["value"]
+    return series
+
+
+def reservoir_ops(out: Path, now: datetime) -> int:
+    """Rewrite out/reservoir_ops/<lid>.json for each reservoir CDEC reports on: the week's hourly outflow and
+    storage and the newest daily top of conservation, the storage above which a reservoir is in its flood
+    pool. Two requests serve every station. A reservoir CDEC says nothing about has no file. Returns 1 if the
+    requests failed, and then the files are left as they were."""
+    stations = ",".join(sta for sta in INFLOW.values() if sta)
+    ask = lambda sensors, dur, days: fetch(
+        CDEC_JSON.format(
+            stations=stations, sensors=sensors, dur=dur, start=now - timedelta(days=days), end=now + timedelta(days=1)
+        )
+    )
+    try:
+        hourly = cdec_series(ask(f"{OUTFLOW},{STORAGE}", "H", LIVE_DAYS))
+        daily = cdec_series(ask(TOP, "D", TOP_DAYS))
+    except (KeyError, TypeError, ValueError) as e:  # a failed fetch reads as bad JSON
+        print(f"BAD PAYLOAD cdec reservoir operations: {e}", file=sys.stderr)
+        return 1
+    (out / "reservoir_ops").mkdir(parents=True, exist_ok=True)
+    for lid, sta in INFLOW.items():
+        flow, stored, top = (s.get((sta, n), {}) for s, n in ((hourly, OUTFLOW), (hourly, STORAGE), (daily, TOP)))
+        path = out / "reservoir_ops" / f"{lid}.json"
+        if not (flow or stored or top):
+            path.unlink(missing_ok=True)
+            continue
+        hours = sorted({*flow, *stored})
+        day = max(top, default=None)
+        ops = {
+            "source": f"CDEC {sta}: outflow (sensor {OUTFLOW}), storage ({STORAGE}), top of conservation ({TOP})",
+            "times": [f"{t:%Y-%m-%dT%H:%MZ}" for t in hours],
+            "outflow_cfs": [flow.get(t) for t in hours],
+            "storage_af": [stored.get(t) for t in hours],
+            "top_af": top[day] if day else None,
+            "top_day": f"{day - timedelta(hours=8):%Y-%m-%d}" if day else None,  # the PST day CDEC gives it for
+        }
+        path.write_text(json.dumps(ops))
+    return 0
+
+
 def update_live(out: Path, now: datetime) -> int:
     """Rewrite out/live/<lid>.json for every point. Returns the number of points that failed."""
     d = out / "live"
@@ -183,6 +238,6 @@ def update_live(out: Path, now: datetime) -> int:
 
 if __name__ == "__main__":
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "data")
-    n = update_live(out, datetime.now(UTC))
+    n = update_live(out, datetime.now(UTC)) + reservoir_ops(out, datetime.now(UTC))
     print(f"live: {len(list((out / 'live').glob('*.json')))} points written, {n} failed")
     sys.exit(1 if n else 0)

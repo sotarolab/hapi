@@ -64,6 +64,12 @@ HEFS_QUANTILES = ["p05", "p25", "p50", "p75", "p95"]
 # official forecast beside it (111 hours on 2026-12-29), so the two describe the same storm. It counts from
 # the build time, not the file's: a new file comes once or twice a day, and an hour already past is no chance.
 FLOOD_DAYS = 5
+INFLOW_DAYS = 5  # the days after the issue day a reservoir's inflow volume is summed over
+AF_PER_CFS_DAY = 86400 / 43560  # acre-feet in a day at 1 cfs: 1.98
+# A day's mean outflow is flagged at this many times the mean of the day before and this many cfs more. A
+# day's mean needs OUTFLOW_HOURS of its 24 hourly values.
+RELEASE_RATIO, RELEASE_STEP, OUTFLOW_HOURS = 1.5, 500, 18
+OUTFLOW_COLOUR = "--official"
 FAN_DAYS = 15  # a gauge's hourly HEFS fan runs as far ahead as the daily fan of a reservoir
 # What the page calls each model, until caudal writes a MODEL.json that names it. A product not listed keeps its own name.
 MODEL_LABELS = {
@@ -333,6 +339,96 @@ def reservoir_tiles(obs: list, live: dict | None, hefs: dict | None) -> list[dic
         hour = f"{t:%b} {t.day}, {t.hour % 12 or 12} {'AM' if t.hour < 12 else 'PM'} UTC"
         tiles.append(tile(f"Hourly, {hour}", f"{flow_text(seen[-1][1])} cfs", live["source"]))
     return [t for t in [*tiles, hefs_tile(hefs)] if t]
+
+
+def ops_latest(out: Path, lid: str) -> dict | None:
+    """What live.py fetched of a reservoir's operation: the week's hourly outflow and storage and the newest
+    top of conservation."""
+    p = out / "reservoir_ops" / f"{lid}.json"
+    return json.loads(p.read_text()) if p.exists() else None
+
+
+def inflow_volumes(out: Path, lid: str) -> list[float] | None:
+    """Each HEFS member's inflow volume over the INFLOW_DAYS days after the issue day, in acre-feet, from
+    the newest daily file: a member is summed over its own days, so the range of the volumes is the
+    ensemble's and not a sum of daily quantiles. None without those days, or where a member misses one."""
+    p = newest(out / "hefs_daily" / lid, ".gz")
+    fc = read_hefs(p) if p else {}
+    days = [fc[d] for d in sorted(fc)[2 : 2 + INFLOW_DAYS]]  # after the analysis day and the issue day
+    if len(days) < INFLOW_DAYS or len({len(d) for d in days}) != 1:
+        return None
+    return [sum(member) * AF_PER_CFS_DAY for member in zip(*days)]
+
+
+def taf(af: float) -> str:
+    """A volume in thousand acre-feet: one decimal under 100, whole above ("9.9", "438")."""
+    return f"{af / 1000:,.1f}" if abs(af) < 99_950 else f"{af / 1000:,.0f}"
+
+
+def ops_tiles(ops: dict | None, volumes: list[float] | None, lid: str) -> list[dict]:
+    """A reservoir's operator tiles, each only where its data exists: storage against the top of
+    conservation, the mean outflow of the newest 24 hours against the 24 before, and the inflow volume HEFS
+    expects. Storage above the top of conservation and a step up in the outflow (RELEASE_RATIO, RELEASE_STEP)
+    are flagged."""
+    read = lambda t: datetime.fromisoformat(t.replace("Z", "+00:00"))
+    warn = lambda t, flagged: {**t, "flag": "warn" if flagged else None}
+    tiles = []
+    times = ops["times"] if ops else []
+    stored = [(t, v) for t, v in zip(times, ops["storage_af"] if ops else []) if v is not None]
+    if stored and ops:
+        t, af = stored[-1]
+        top = ops["top_af"]
+        if top is None:
+            parts = []
+        else:
+            day = datetime.fromisoformat(ops["top_day"])
+            limit = f"top of conservation ({taf(top)} TAF, {day:%b} {day.day})"
+            parts = (
+                [f"in the flood pool: {taf(af - top)} TAF above {limit}"]
+                if af > top
+                else [f"{af / top:.0%} of {limit}", f"{taf(top - af)} TAF of space below it"]
+            )
+        tiles.append(warn(tile("Storage", f"{taf(af)} TAF", *parts, both_times(read(t))), top is not None and af > top))
+    # Hourly outflow swings with power generation (Shasta, 300 to 3,400 cfs within a day), so the tile and the
+    # flag compare the mean of the newest 24 hours with the mean of the 24 before them.
+    flows = {read(t): v for t, v in zip(times, ops["outflow_cfs"] if ops else []) if v is not None}
+    if flows:
+        t = max(flows)
+        day = lambda back: [v for h, v in flows.items() if 0 <= (t - h) / timedelta(hours=24) - back < 1]
+        now, before = sum(day(0)) / len(day(0)), sum(day(1)) / max(len(day(1)), 1)
+        known = min(len(day(0)), len(day(1))) >= OUTFLOW_HOURS
+        step = known and now >= RELEASE_RATIO * before and now - before >= RELEASE_STEP
+        tiles.append(
+            warn(
+                tile(
+                    "Outflow, 24 h mean",
+                    f"{flow_text(now)} cfs",
+                    f"{now - before:+,.0f} cfs on the 24 h before" if known else "",
+                    f"newest hour {flow_text(flows[t])} cfs, {both_times(t)}",
+                    f"flagged at {RELEASE_RATIO:g} times and {RELEASE_STEP} cfs more than the 24 h before",
+                ),
+                step,
+            )
+        )
+    if volumes:
+        low, mid, high = percentiles(volumes, (0.05, 0.5, 0.95))
+        other = "HEFS forecasts a flow nearer full natural flow here, not this inflow" if lid in OTHER_FLOW else ""
+        tiles.append(
+            tile(
+                f"HEFS inflow, next {INFLOW_DAYS} days",
+                f"{taf(mid)} TAF",
+                f"5-95% of {len(volumes)} members: {taf(low)} to {taf(high)} TAF",
+                other,
+            )
+        )
+    return tiles
+
+
+def outflow_line(ops: dict | None) -> list[dict]:
+    """The lines a reservoir's flow chart draws beside its inflow: the hourly outflow, where CDEC reports it."""
+    if not ops or not any(v is not None for v in ops["outflow_cfs"]):
+        return []
+    return [{"label": "Outflow, hourly", "colour": OUTFLOW_COLOUR, "times": ops["times"], "values": ops["outflow_cfs"]}]
 
 
 def summary(live: dict, alerts: list[dict], official: dict | None, flood: dict | None, now: datetime) -> str | None:
@@ -1055,6 +1151,7 @@ def build(out: Path, now: datetime) -> dict:
         obs = sorted(read_obs(obs_path).items())[-OBS_DAYS:] if obs_path.exists() else []
         hefs = hefs_latest(out, lid)
         live = live_latest(out, lid)
+        ops = ops_latest(out, lid)
         point = {
             "lid": lid,
             "kind": "reservoir",
@@ -1074,7 +1171,8 @@ def build(out: Path, now: datetime) -> dict:
                     "obs": [[d.isoformat(), v] for d, v in obs],
                     "chart_note": chart_note(False, False, 0),
                     "hefs": hefs,
-                    "tiles": reservoir_tiles(obs, live, hefs),
+                    "tiles": reservoir_tiles(obs, live, hefs) + ops_tiles(ops, inflow_volumes(out, lid), lid),
+                    "lines": outflow_line(ops),
                     "models": models_latest(out, lid, now),
                     "official": None,
                     "weather": weather_latest(out, lid),

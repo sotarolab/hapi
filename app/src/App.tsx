@@ -156,6 +156,7 @@ function PointDetail({ point, stage: wantStage, onStage }: { point: PointData; s
           <span className="eyebrow">{stage ? 'Stage, ft' : 'Flow, cfs'}</span>
           <div className="legend">
             <span><i style={{ background: 'var(--obs)' }} />{stage ? 'Observed stage, hourly' : `Observed${point.live ? ', daily and hourly' : ''}`}</span>
+            {!stage && point.lines?.map((l) => <span key={l.label}><i style={{ background: `var(${l.colour})` }} />{l.label}</span>)}
             {point.hefs && (!stage || point.hefs.ft) && <span><i className="band" style={{ background: 'var(--cool)' }} />HEFS</span>}
             {models.map(([name, m], i) => (!stage || m.ft) && <span key={name}><i className="band" style={{ background: `var(${MODEL_VARS[i % MODEL_VARS.length]})` }} />{m.label ?? name}</span>)}
             {point.official && <span><i style={{ background: 'var(--official)' }} />NWS official</span>}
