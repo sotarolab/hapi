@@ -8,7 +8,9 @@ Run: python live.py [out_dir]   (default: data/)
 
 from __future__ import annotations
 
+import bisect
 import csv
+import gzip
 import json
 import statistics
 import sys
@@ -84,6 +86,31 @@ def rating_flow(rating: list[tuple[float, float]], stage: float) -> int | None:
         return None
     (s0, f0), (s1, f1) = max(below), min(above)
     return round(f0 if s1 == s0 else f0 + (f1 - f0) * (stage - s0) / (s1 - s0))
+
+
+def rating_stage(rating: list, flow: float) -> float | None:
+    """Stage at a flow by linear interpolation in a gauge's rating curve, the inverse of rating_flow; None
+    outside the curve. `rating` is pairs of stage and flow in rising order of flow (rating_latest). The place
+    is found by bisection: a page turns thousands of flows into stages on curves of up to 6,000 points."""
+    i = bisect.bisect_left(rating, flow, key=lambda p: p[1])
+    if i == len(rating) or (i == 0 and rating[0][1] != flow):
+        return None
+    (s0, f0), (s1, f1) = rating[max(i - 1, 0)], rating[i]
+    return s1 if f1 == flow else s0 + (s1 - s0) * (flow - f0) / (f1 - f0)
+
+
+def rating_latest(out: Path, lid: str, at: datetime | None = None) -> list[tuple[float, float]]:
+    """A gauge's archived NWS rating curve as pairs of stage (ft) and flow (cfs), in rising order of flow;
+    empty with none. The newest one, or with `at` the one in force then: the newest archived by that time, and
+    the oldest for a time before the archive of curves began."""
+    d = out / "nwps_rating" / lid
+    files = sorted(d.glob("*.gz")) if d.is_dir() else []
+    if not files:
+        return []
+    by_then = [p for p in files if at is not None and p.stem <= f"{at:%Y%m%dT%H%M%SZ}"]
+    p = files[-1] if at is None else (by_then or files)[-1 if by_then else 0]
+    rows = json.loads(gzip.decompress(p.read_bytes()))["data"]
+    return sorted(((r["stage"], r["flow"]) for r in rows), key=lambda pair: pair[1])
 
 
 def alerts(gauge: dict, rating: list[tuple[float, float]]) -> list[dict]:

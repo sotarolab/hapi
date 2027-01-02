@@ -41,8 +41,8 @@ Three limits travel with these numbers. At Folsom, Millerton and New Melones, an
 Shasta, HEFS forecasts a flow nearer full natural flow than the scored inflow
 ([#30](https://github.com/sotarolab/hapi/issues/30)), so the all-points columns are not a like-for-like
 contest. The ratio has no interval, and four points over 43 issue days is a small sample. The record covers one
-wet season. The flood gauges are archived and not scored yet
-([#13](https://github.com/sotarolab/hapi/issues/13)).
+wet season. At the flood gauges only the peak of each finished flood is scored so far; the score hour by
+hour is [#13](https://github.com/sotarolab/hapi/issues/13).
 
 Today's numbers are in the [Lab](https://sotarolab.github.io/hapi/#lab).
 
@@ -67,7 +67,16 @@ it. One row per forecast-day in `data/scores/inflow_daily.csv`; the pooled table
 is printed. Model forecasts dropped under `data/forecasts/<model>/<point>/<issue date>.csv` (columns
 `date,lead,q05,...`) are scored the same way, as an ensemble of their quantiles. An hourly product is named for
 its issue hour (`<date>T<HH>Z.csv`, columns `time,lead,q05,...`); `site.py` draws its newest forecast on the
-point's chart and it is not scored yet. Flood gauges are archived but not yet scored.
+point's chart and it is not scored hour by hour yet.
+
+Flood peaks: `score_gauges.py` reads each gauge's observed record as hourly values, the median of the readings
+in each hour, so one bad reading does not make a flood. A flood is a rise to the gauge's lowest flood stage or
+above, and it is written once the river has been below that stage for 24 hours. For each flood, each product
+(HEFS hourly, the NWS official forecast, an hourly model) and each lead of 6, 24, 72 and 120 hours before the
+observed peak, `data/scores/flood_peaks.csv` has one row: the newest forecast known at least that long before
+the peak, its highest hour within 24 hours of the observed peak, and the error in feet and in hours. HEFS
+gives the median of its members' peaks with their 5 to 95% range; a model gives the peak of its median line.
+A gauge's page lists its floods and the Lab pools them; a row with under 10 floods is marked thin.
 
 Hindcast: CNRFC keeps every 12Z HEFS issue since January 2014 as dated zips. `retro.py` fetches the issue day
 and the 14 leads of each one for the reservoir points into a separate folder with the same layout, and
@@ -89,6 +98,7 @@ and stopped. Each model's retrospective skill is in that package; the live score
     python ivt_field.py        # writes data/ivt_gfs/<cycle>.gz and data/synoptic_gfs/<cycle>.gz, once per forecast cycle
     python score.py            # refreshes data/cdec_inflow/<station>.csv, writes data/scores/inflow_daily.csv
     python live.py             # writes data/live/ and data/reservoir_ops/, appends to data/gauge_obs/, keeps data/nwps_rating/
+    python score_gauges.py     # writes data/scores/flood_peaks.csv: each forecast's flood peak beside the observed one
     python site.py             # writes data/site/: what the page reads
     python provenance.py <clone of the data branch>   # checks the two rules from its commit history
     python retro.py hindcast 2015-10-01 2025-09-30 && python score.py hindcast   # past HEFS issues, scored apart
