@@ -42,7 +42,7 @@ Shasta, HEFS forecasts a flow nearer full natural flow than the scored inflow
 ([#30](https://github.com/sotarolab/hapi/issues/30)), so the all-points columns are not a like-for-like
 contest. The ratio has no interval, and four points over 43 issue days is a small sample. The record covers one
 wet season. The flood gauges have their own scores, in flow hour by hour and in feet at each flood peak
-(below); the chance of flood the page shows is not tested against outcomes yet.
+(below), and the chance of flood the page shows is tested against what the river did.
 
 Today's numbers are in the [Lab](https://sotarolab.github.io/hapi/#lab).
 
@@ -89,6 +89,15 @@ by lead, the two scores, their ratio and each one's skill against persistence wi
 resamples of whole days, the 90% coverage, and a calibration chart. There is no climatology baseline at a
 gauge: hapi's observed record there starts in October 2026.
 
+Chance of flood, tested: `data/scores/flood_chance.csv` has one row per gauge and day at 12Z, written once the
+5 days after it have been observed: how many members of the newest hourly HEFS file known by then peak at or
+above minor flood in those days (the number the page's tile showed), whether the newest official forecast
+known by then reaches the stage, and whether the observed stage did. A row is written once and kept. The Lab
+shows how often the river flooded in each range of the chance, the Brier score beside that of always giving
+the overall share, and what followed the official forecast's yes and no; a gauge's tile quotes the record of
+its range once that range has 10 gauge-days. One flood counts on each of the 5 days before it, so the
+gauge-days are not independent.
+
 Hindcast: CNRFC keeps every 12Z HEFS issue since January 2014 as dated zips. `retro.py` fetches the issue day
 and the 14 leads of each one for the reservoir points into a separate folder with the same layout, and
 `score.py` scores that folder unchanged. A hindcast is weaker evidence than the live record, because nobody
@@ -109,7 +118,7 @@ and stopped. Each model's retrospective skill is in that package; the live score
     python ivt_field.py        # writes data/ivt_gfs/<cycle>.gz and data/synoptic_gfs/<cycle>.gz, once per forecast cycle
     python score.py            # refreshes data/cdec_inflow/<station>.csv, writes data/scores/inflow_daily.csv
     python live.py             # writes data/live/ and data/reservoir_ops/, appends to data/gauge_obs/, keeps data/nwps_rating/
-    python score_gauges.py     # writes data/scores/flood_peaks.csv and data/scores/flow_hourly/<day>.csv: the gauges' scores
+    python score_gauges.py     # writes data/scores/flood_peaks.csv, flow_hourly/<day>.csv and flood_chance.csv: the gauges' scores
     python site.py             # writes data/site/: what the page reads
     python provenance.py <clone of the data branch>   # checks the two rules from its commit history
     python retro.py hindcast 2015-10-01 2025-09-30 && python score.py hindcast   # past HEFS issues, scored apart

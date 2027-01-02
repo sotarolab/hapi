@@ -234,3 +234,43 @@ def test_a_finished_day_is_not_rewritten(tmp_path):
     assert (d / "2026-12-02.csv").read_text() == "kept"
     assert (d / "2026-12-05.csv").read_text().startswith("lid,time,") and (d / "2026-12-01.csv").exists()
     assert score_gauges.write_hourly(tmp_path / "empty", now) == 0  # no forecast archived: nothing to score
+
+
+def chances(folder: Path) -> dict[str, dict]:
+    return {r["time"]: r for r in score_gauges.flood_chances(folder)}
+
+
+def test_a_row_waits_for_its_five_days(tmp_path):
+    hefs(tmp_path, 6, {h: (0.5, 1.5) for h in range(7, 200)})  # archived 2026-12-01 06Z; one of two reaches minor
+    river(tmp_path, {}, last=131)  # the five days after 12Z on Dec 1 end at hour 132
+    assert score_gauges.flood_chances(tmp_path) == []
+    river(tmp_path, {}, last=132)
+    (row,) = score_gauges.flood_chances(tmp_path)
+    assert row == {
+        "lid": LID, "time": "2026-12-01T12:00Z", "category": "Minor", "known": "2026-12-01T06:00Z",
+        "members": "2", "reaching": "1", "official": "", "flooded": "0",
+    }  # fmt: skip
+    assert score_gauges.main(tmp_path) == 0  # writes the file
+    path = tmp_path / "scores" / "flood_chance.csv"
+    path.write_text(path.read_text().replace(",2,1,,0", ",2,2,,0"))  # a row on file is final, whatever it says
+    river(tmp_path, {}, last=156)  # a second day has passed
+    first, second = score_gauges.flood_chances(tmp_path)
+    assert first["reaching"] == "2" and second["time"] == "2026-12-02T12:00Z" and second["reaching"] == "1"
+
+
+def test_the_outcome_is_the_river_reaching_minor(tmp_path):
+    river(tmp_path, {140: 14.0}, last=160)  # above minor (13 ft) after the first day's five days, inside the second's
+    top = {50: (1.4, 0.5, 0.5, 0.5), 140: (0.5, 0.5, 0.5, 2.0)}  # the fourth member peaks after the five days
+    hefs(tmp_path, 6, {h: top.get(h, (0.5, 0.5, 1.2, 0.5)) for h in range(7, 200)})
+    hefs(tmp_path, 13, {h: (5.0, 5.0, 5.0, 5.0) for h in range(14, 200)})  # archived after 12Z on Dec 1
+    official(tmp_path, 6, {h: 13.5 if h == 60 else 6.0 for h in range(7, 100)})
+    found = chances(tmp_path)
+    first, second = found["2026-12-01T12:00Z"], found["2026-12-02T12:00Z"]
+    assert (first["known"], first["members"], first["reaching"]) == (
+        "2026-12-01T06:00Z",
+        "4",
+        "1",
+    )  # 1,400 cfs at hour 50
+    assert (first["official"], first["flooded"]) == ("1", "0")  # the flood came 8 hours after its five days
+    assert (second["known"], second["reaching"], second["flooded"]) == ("2026-12-01T13:00Z", "4", "1")
+    assert len(found) == 2  # the third day's five days are not over
