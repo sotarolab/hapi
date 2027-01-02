@@ -369,10 +369,12 @@ def ops_tiles(ops: dict | None, volumes: list[float] | None, lid: str) -> list[d
     """A reservoir's operator tiles, each only where its data exists: storage against the top of
     conservation, the mean outflow of the newest 24 hours against the 24 before, and the inflow volume HEFS
     expects. Storage above the top of conservation and a step up in the outflow (RELEASE_RATIO, RELEASE_STEP)
-    are flagged."""
+    are flagged. Where HEFS forecasts the flow CDEC measures (SAME_FLOW) and the three are known, a fourth
+    tile counts the members that would fill the space below the top of conservation at that outflow."""
     read = lambda t: datetime.fromisoformat(t.replace("Z", "+00:00"))
     warn = lambda t, flagged: {**t, "flag": "warn" if flagged else None}
     tiles = []
+    space = outflow = None  # the space below top of conservation (af) and the day's mean outflow (cfs), if known
     times = ops["times"] if ops else []
     stored = [(t, v) for t, v in zip(times, ops["storage_af"] if ops else []) if v is not None]
     if stored and ops:
@@ -389,6 +391,7 @@ def ops_tiles(ops: dict | None, volumes: list[float] | None, lid: str) -> list[d
                 else [f"{af / top:.0%} of {limit}", f"{taf(top - af)} TAF of space below it"]
             )
         tiles.append(warn(tile("Storage", f"{taf(af)} TAF", *parts, both_times(read(t))), top is not None and af > top))
+        space = top - af if top is not None and af <= top else None
     # Hourly outflow swings with power generation (Shasta, 300 to 3,400 cfs within a day), so the tile and the
     # flag compare the mean of the newest 24 hours with the mean of the 24 before them.
     flows = {read(t): v for t, v in zip(times, ops["outflow_cfs"] if ops else []) if v is not None}
@@ -397,6 +400,7 @@ def ops_tiles(ops: dict | None, volumes: list[float] | None, lid: str) -> list[d
         day = lambda back: [v for h, v in flows.items() if 0 <= (t - h) / timedelta(hours=24) - back < 1]
         now, before = sum(day(0)) / len(day(0)), sum(day(1)) / max(len(day(1)), 1)
         known = min(len(day(0)), len(day(1))) >= OUTFLOW_HOURS
+        outflow = now
         step = known and now >= RELEASE_RATIO * before and now - before >= RELEASE_STEP
         tiles.append(
             warn(
@@ -421,6 +425,21 @@ def ops_tiles(ops: dict | None, volumes: list[float] | None, lid: str) -> list[d
                 other,
             )
         )
+        if lid in SAME_FLOW and space is not None and outflow is not None:
+            released = outflow * AF_PER_CFS_DAY * INFLOW_DAYS
+            n = sum(v - released > space for v in volumes)
+            tiles.append(
+                warn(
+                    tile(
+                        f"Chance of reaching the flood pool, {INFLOW_DAYS} days",
+                        f"{n / len(volumes):.0%}",
+                        f"{n} of {len(volumes)} HEFS members bring more than the {taf(space)} TAF of space and "
+                        f"the {taf(released)} TAF released at {flow_text(outflow)} cfs",
+                        "a raw count of members at a constant outflow, not scored",
+                    ),
+                    2 * n >= len(volumes),
+                )
+            )
     return tiles
 
 

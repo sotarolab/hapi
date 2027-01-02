@@ -615,6 +615,39 @@ def test_five_day_inflow_is_in_acre_feet(tmp_path):
     assert site.inflow_volumes(tmp_path, "FOLC1") is None and site.inflow_volumes(tmp_path, "SHDC1") is None
 
 
+def pool_tiles(lid, storage=100_000, top: float | None = 110_000, outflow: float | None = 500.0):
+    """The operator tiles of a reservoir with 10 TAF of space by default, a steady outflow, and three HEFS
+    members bringing 9.9, 15.9 and 19.8 TAF in five days (1,000, 1,600 and 2,000 cfs)."""
+    ops = {"times": ["2026-11-18T03:00Z"], "outflow_cfs": [outflow], "storage_af": [storage]}
+    volumes = [cfs * site.AF_PER_CFS_DAY * 5 for cfs in (1000, 1600, 2000)]
+    return site.ops_tiles({**ops, "top_af": top, "top_day": "2026-11-15"}, volumes, lid)
+
+
+def test_the_flood_pool_chance_counts_members():
+    chance = pool_tiles("ISAC1")[-1]  # 500 cfs for five days releases 5.0 TAF: a member needs more than 15.0
+    assert (chance["label"], chance["value"], chance["flag"]) == (
+        "Chance of reaching the flood pool, 5 days",
+        "67%",
+        "warn",
+    )
+    assert chance["note"] == (
+        "2 of 3 HEFS members bring more than the 10.0 TAF of space and the 5.0 TAF released at 500 cfs"
+        " · a raw count of members at a constant outflow, not scored"
+    )
+    roomy = pool_tiles("ISAC1", storage=96_000)[-1]  # 14 TAF of space: only the 19.8 TAF member fills it
+    assert (roomy["value"], roomy["flag"]) == ("33%", None) and roomy["note"].startswith("1 of 3 HEFS members")
+    assert pool_tiles("ISAC1", outflow=2000.0)[-1]["value"] == "0%"  # the release outruns every member
+
+
+def test_no_chance_where_hefs_is_another_flow():
+    has = lambda tiles: any(t["label"].startswith("Chance of reaching the flood pool") for t in tiles)
+    assert has(pool_tiles("ISAC1"))
+    assert not has(pool_tiles("FOLC1"))  # HEFS forecasts a flow nearer full natural flow there
+    assert not has(pool_tiles("NBBC1"))  # neither set: not measured
+    assert not has(pool_tiles("ISAC1", storage=120_000))  # above top of conservation: the storage tile says so
+    assert not has(pool_tiles("ISAC1", outflow=None)) and not has(pool_tiles("ISAC1", top=None))
+
+
 def test_a_reservoir_without_the_sensors_has_no_flag(tmp_path):
     make_fixture(tmp_path)
     ops_file(tmp_path, "SHDC1", [None, None], [None, None], top=3_000_000)  # a top of conservation and nothing else
