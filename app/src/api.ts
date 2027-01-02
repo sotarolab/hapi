@@ -46,7 +46,10 @@ export interface PastFan { product: string; label?: string; lead: number; times:
 export interface Past { leads: { hours: number; label: string }[]; fans: PastFan[] }
 export interface PointData extends Point {
   obs: [string, number][]
+  /** A reservoir's fan is daily (dates are days); a gauge's is hourly, after the build time (dates are hours). */
   hefs: Fan | null
+  /** The HEFS tile as site.py worded it (hefs_tile); absent in files built before it. */
+  hefs_tile?: WeatherTile | null
   models: Record<string, ModelFan>
   official: Official | null
   /** Absent in files built before weather.py existed, null when nothing is archived for the point. */

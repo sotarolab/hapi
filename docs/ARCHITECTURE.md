@@ -206,6 +206,9 @@ it predicts; a hindcast has no such proof. The hindcast folder is ignored by git
   24-hour mean, only at reservoirs whose hourly values over the week vary less than their mean (four of
   fifteen on 2026-11-16), and treats zero hours as missing, which is what CDEC writes when a component
   sensor is down. Even there the mean runs up to about 15% off CDEC's daily value.
+- **The HEFS fan is hourly at a gauge and daily at a reservoir.** At a gauge it comes from the newest hourly
+  file and starts the hour after the build; the hours before it are the past fans', so no hour is drawn twice.
+  At a reservoir it is the daily file's 24-hour means, each drawn at 12Z of its day, as observed daily inflow is.
 - **Flood categories are stages.** They are drawn in feet in a gauge's stage view. For the flow view, the
   text that says which category a flow reaches and the chance of flood, each category's flow is read off the
   gauge's NWS rating curve, the curve that

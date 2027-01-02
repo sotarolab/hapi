@@ -60,7 +60,7 @@ export function PointChart({ point, log, view = 'flow', height = 300, since, pas
     const xs = new Set<number>()
     if (!stage) {
       point.obs.forEach(([d]) => xs.add(noon(d)))
-      point.hefs?.dates.forEach((d) => xs.add(noon(d)))
+      point.hefs?.dates.forEach((d) => xs.add(when(d)))
       Object.values(point.models).forEach((m) => m.dates.forEach((d) => xs.add(when(d))))
       past.forEach((f) => f.times.forEach((t) => xs.add(when(t))))
     }

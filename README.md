@@ -131,7 +131,8 @@ whose official forecast reaches the highest flood category, when one does. It ha
 and satellite overlays, where a gauge is coloured by the highest flood category its official forecast reaches
 (the legend is under the map), a board of the gauges nearest to flooding, at a gauge a summary in sentences with its hours in
 Pacific time beside UTC, each point's
-observed inflow with the HEFS fan, the model fans and the NWS official forecast (at a gauge a "revisions" button
+observed inflow with the HEFS fan (daily at a reservoir, hourly at a gauge from the hour after the build), the
+model fans and the NWS official forecast (at a gauge a "revisions" button
 draws its earlier issues of the last 7 days, 12 at most), at a gauge the chance of flood
 from the HEFS members and the flood categories, its weather and AR scale, satellite and radar loops, and a Lab
 tab with the record, HEFS against each model on the forecast-days both scored, and each product's scorecards.
