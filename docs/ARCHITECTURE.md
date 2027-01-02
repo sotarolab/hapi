@@ -217,6 +217,11 @@ it predicts; a hindcast has no such proof. The hindcast folder is ignored by git
   `RELEASE_STEP` in `site.py`); means, because hourly outflow swings with power generation (Shasta, 300 to
   3,400 cfs within a day). The two numbers are first guesses, not tuned on past releases. Storage is flagged
   above the top of conservation CDEC publishes, which it posts two or three days late.
+- **The chance of reaching the flood pool is a count at a constant outflow.** At McClure, Isabella, Kaweah
+  and Success, where HEFS forecasts the flow CDEC measures, a reservoir below its top of conservation gets the
+  share of HEFS members whose five-day inflow, less five days at the mean outflow of the newest 24 hours, is
+  more than the space left. The operator will not hold the outflow constant, the five days start at the HEFS
+  issue day and not now, and the count is not scored.
 - **A gauge's chart opens in stage, and its bands there are flows read off the rating curve.** `site.py`
   gives each band of a gauge its quantiles in feet as well, from the newest curve in `nwps_rating/`; a flow
   past an end of the curve has no stage, so a band stops there (Guerneville's curve ends at 50 ft and
