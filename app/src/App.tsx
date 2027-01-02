@@ -24,17 +24,17 @@ function readPanels(kind: string): string[] | null {
   } catch { return null }
 }
 
-/** The URL hash carries the pane, the point and the chart's view: #lab, #sky?p=GUEC1, #forecast?p=GUEC1&v=stage. */
+/** The URL hash carries the pane, the point and the chart's view: #lab, #sky?p=GUEC1, #forecast?p=GUEC1&v=flow (a gauge opens in stage). */
 function readHash(): View {
   const [raw, query] = location.hash.slice(1).split('?')
   const q = new URLSearchParams(query ?? '')
-  return { tab: TABS.find((t) => t.id === raw)?.id ?? 'forecast', lid: q.get('p'), stage: q.get('v') === 'stage' }
+  return { tab: TABS.find((t) => t.id === raw)?.id ?? 'forecast', lid: q.get('p'), stage: q.get('v') !== 'flow' }
 }
 
 export default function App() {
   const [{ tab, lid, stage }, setView] = useState(readHash)
   useEffect(() => {
-    const q = new URLSearchParams({ ...(lid ? { p: lid } : {}), ...(stage ? { v: 'stage' } : {}) }).toString()
+    const q = new URLSearchParams({ ...(lid ? { p: lid } : {}), ...(stage ? {} : { v: 'flow' }) }).toString()
     const h = `#${tab}${q ? `?${q}` : ''}`
     if (location.hash !== h) history.replaceState(null, '', h)
   }, [tab, lid, stage])
@@ -132,7 +132,7 @@ function PointDetail({ point, stage: wantStage, onStage }: { point: PointData; s
         </div>
         <div className="row">
           {hasStage && <div className="seg"><button className={!stage ? 'on' : ''} onClick={() => onStage(false)}>flow</button><button className={stage ? 'on' : ''} onClick={() => onStage(true)}>stage</button></div>}
-          {!stage && past && <div className="seg" title="Past forecasts drawn over the observed hours">{past.leads.map((l) => <button key={l.hours} className={l.hours === lead ? 'on' : ''} onClick={() => setPastLead(l.hours)}>{l.label}</button>)}</div>}
+          {past && <div className="seg" title="Past forecasts drawn over the observed hours">{past.leads.map((l) => <button key={l.hours} className={l.hours === lead ? 'on' : ''} onClick={() => setPastLead(l.hours)}>{l.label}</button>)}</div>}
           {issues.length > 1 && <div className="seg" title="The official forecast's earlier issues"><button className={revisions ? 'on' : ''} onClick={() => setRevisions(!revisions)}>revisions</button></div>}
           {!stage && <div className="seg"><button className={log ? 'on' : ''} onClick={() => setLog(true)}>log</button><button className={!log ? 'on' : ''} onClick={() => setLog(false)}>linear</button></div>}
         </div>
@@ -156,8 +156,8 @@ function PointDetail({ point, stage: wantStage, onStage }: { point: PointData; s
           <span className="eyebrow">{stage ? 'Stage, ft' : 'Flow, cfs'}</span>
           <div className="legend">
             <span><i style={{ background: 'var(--obs)' }} />{stage ? 'Observed stage, hourly' : `Observed${point.live ? ', daily and hourly' : ''}`}</span>
-            {!stage && point.hefs && <span><i className="band" style={{ background: 'var(--cool)' }} />HEFS</span>}
-            {!stage && models.map(([name, m], i) => <span key={name}><i className="band" style={{ background: `var(${MODEL_VARS[i % MODEL_VARS.length]})` }} />{m.label ?? name}</span>)}
+            {point.hefs && (!stage || point.hefs.ft) && <span><i className="band" style={{ background: 'var(--cool)' }} />HEFS</span>}
+            {models.map(([name, m], i) => (!stage || m.ft) && <span key={name}><i className="band" style={{ background: `var(${MODEL_VARS[i % MODEL_VARS.length]})` }} />{m.label ?? name}</span>)}
             {point.official && <span><i style={{ background: 'var(--official)' }} />NWS official</span>}
             {revisions && issues.length > 1 && <span><i style={{ background: `linear-gradient(90deg, ${issues[0].colour}, ${issues.at(-1)!.colour})` }} />earlier issues</span>}
             {alerts.length > 0 && <span><i style={{ background: 'var(--warn)' }} />flood categories</span>}

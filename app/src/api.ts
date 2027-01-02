@@ -17,9 +17,12 @@ export interface Point {
   /** Absent in files built before site.py wrote it. */
   status?: Status
 }
-export interface Fan { issued: string; dates: string[]; p05: number[]; p25: number[]; p50: number[]; p75: number[]; p95: number[] }
+/** A band's quantiles in feet, for the stage view: each flow read off the gauge's rating curve by site.py
+ *  (with_feet), null past an end of the curve. Absent at a reservoir and at a gauge with no curve. */
+type Feet<K extends string> = Record<K, (number | null)[]>
+export interface Fan { issued: string; dates: string[]; p05: number[]; p25: number[]; p50: number[]; p75: number[]; p95: number[]; ft?: Feet<'p05' | 'p25' | 'p50' | 'p75' | 'p95'> }
 /** `dates` holds days for a daily product and hours (ISO, UTC) for an hourly one; `tile` is the model's tile as site.py worded it. */
-export interface ModelFan { label?: string; issued: string; dates: string[]; tile?: WeatherTile; q05: number[]; q25: number[]; q50: number[]; q75: number[]; q95: number[] }
+export interface ModelFan { label?: string; issued: string; dates: string[]; tile?: WeatherTile; q05: number[]; q25: number[]; q50: number[]; q75: number[]; q95: number[]; ft?: Feet<'q05' | 'q25' | 'q50' | 'q75' | 'q95'> }
 /** The week's hourly observed flow live.py fetched; stage only at the gauges. */
 export interface Live { source: string; times: string[]; cfs: (number | null)[]; stage_ft: (number | null)[] | null }
 /** An NWS flood category of a gauge; cfs is null where the rating curve does not reach the stage. */
@@ -44,7 +47,7 @@ export interface WeatherChart {
 export interface Weather { issued: string; times: string[]; tiles: WeatherTile[]; charts: WeatherChart[]; note: string }
 /** What one product said about the hours already past, at one lead: at each hour, the newest forecast made at
  *  least `lead` hours before it (site.py, past_forecasts). */
-export interface PastFan { product: string; label?: string; lead: number; times: string[]; q05: number[]; q25: number[]; q50: number[]; q75: number[]; q95: number[] }
+export interface PastFan { product: string; label?: string; lead: number; times: string[]; q05: number[]; q25: number[]; q50: number[]; q75: number[]; q95: number[]; ft?: Feet<'q05' | 'q25' | 'q50' | 'q75' | 'q95'> }
 export interface Past { leads: { hours: number; label: string }[]; fans: PastFan[] }
 export interface PointData extends Point {
   obs: [string, number][]

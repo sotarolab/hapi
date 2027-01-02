@@ -210,6 +210,10 @@ it predicts; a hindcast has no such proof. The hindcast folder is ignored by git
 - **The HEFS fan is hourly at a gauge and daily at a reservoir.** At a gauge it comes from the newest hourly
   file and starts the hour after the build; the hours before it are the past fans', so no hour is drawn twice.
   At a reservoir it is the daily file's 24-hour means, each drawn at 12Z of its day, as observed daily inflow is.
+- **A gauge's chart opens in stage, and its bands there are flows read off the rating curve.** `site.py`
+  gives each band of a gauge its quantiles in feet as well, from the newest curve in `nwps_rating/`; a flow
+  past an end of the curve has no stage, so a band stops there (Guerneville's curve ends at 50 ft and
+  101,000 cfs). The forecasts themselves are flows: nothing is scored in feet.
 - **Flood categories are stages.** They are drawn in feet in a gauge's stage view. For the flow view, the
   text that says which category a flow reaches and the chance of flood, each category's flow is read off the
   gauge's NWS rating curve, the curve that
