@@ -76,7 +76,7 @@ sequenceDiagram
   participant D as data branch
   A->>D: hefs_daily/, hefs_hourly/, nwps_forecast/, nwm_short_range/, nwm_medium_range/ (new issues only)
   W->>D: weather/ (a point only when its newest file is 5 h old)
-  F->>D: ivt_gfs/ (a forecast cycle only when NOAA has posted a new one)
+  F->>D: ivt_gfs/, synoptic_gfs/ (a forecast cycle only when NOAA has posted a new one)
   S->>D: cdec_inflow/ refreshed, scores/inflow_daily.csv rewritten
   L->>D: live/(point).json rewritten (hourly flow, flood categories), gauge_obs/ appended
   B->>D: site/index.json, site/points/(point).json, site/ivt.json rewritten
@@ -120,6 +120,7 @@ flowchart TB
 | `nwm_short_range/`, `nwm_medium_range/` | `archive.py` | The National Water Model at each gauge's river reach: 18 hours hourly, and 10 days with its members |
 | `weather/` | `weather.py` | One derived file per point and fetch: hourly series per model, IVT and, at a gauge, the rain at each sample point of its basin and their mean |
 | `ivt_gfs/` | `ivt_field.py` | The GFS IVT field over the northeast Pacific, two components, one file per forecast cycle |
+| `synoptic_gfs/` | `ivt_field.py` | GFS 500 hPa height, sea-level pressure, precipitable water and rain since hour 0 on the same box and hours, one file per forecast cycle; not read by the page yet |
 | `cdec_inflow/` | `score.py` | Observed daily inflow, full record, refetched every run (CDEC revises) |
 | `cdec_inflow_log/` | `score.py` | Each day's inflow as first published and every revision, with the time it was seen; rows are only added |
 | `forecasts/<model>/<point>/` | caudal | Model quantile forecasts, one file per issue. 21 files of the 2026-11-18 issue were written twice that day, before their first forecast day; `provenance.py` lists them and fails on any other |
@@ -153,7 +154,7 @@ pane, for instance, draws whatever tiles and series `site.py` wrote, with their 
 | `archive.py` | Feeds (17 reservoir points, 17 gauges and their river reaches) and the fetch and save helpers the other scripts share; CDEC station per reservoir |
 | `weather.py` | Open-Meteo fetch, IVT from the pressure levels, a gauge's basin rain, the derived file |
 | `basins.py` | Run by hand when the gauges change: the basin above each gauge from the USGS NLDI, its area and up to 9 sample points inside it, written to `basins.json` on `main` |
-| `ivt_field.py` | NOAA's GRIB filter for GFS, a decoder for simple-packed GRIB2, the IVT field per forecast cycle |
+| `ivt_field.py` | NOAA's GRIB filter for GFS, a decoder for simple-packed GRIB2, the IVT field and the synoptic fields per forecast cycle |
 | `ar_scale.py` | The atmospheric river scale of Ralph et al. (2019) on hourly IVT |
 | `contract.py` | The rules a model forecast file and its manifest meet, and their check |
 | `score.py` | Observations, fair CRPS, one quantile score for every product, 90% coverage, persistence and climatology baselines, leads 1 to 14 |
