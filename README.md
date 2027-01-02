@@ -128,9 +128,14 @@ and stopped. Each model's retrospective skill is in that package; the live score
 Weather: `weather.py` runs with the archive, refetching a point once its newest file is 5 hours old, and saves the forecast at every point from Open-Meteo: hourly
 precipitation and freezing level from GFS, ECMWF IFS, ICON and NBM, and integrated vapor transport (IVT)
 computed from GFS winds and humidity on pressure levels. `ar_scale.py` grades the IVT on the atmospheric river
-scale of Ralph et al. (2019). At a gauge the rain on the page is the mean over its basin: `basins.py` (run by hand when
-the gauges change) takes each basin's outline from the USGS NLDI and writes its area and up to 9 points inside
-it to `basins.json`, and `weather.py` asks for the rain at those points. A reservoir shows the rain at the dam.
+scale of Ralph et al. (2019). The rain on the page is the mean over the point's basin: `basins.py` (run by hand when
+the points change) takes each basin's outline from the USGS NLDI and writes its area and up to 9 points inside
+it to `basins.json`, and `weather.py` asks for the rain at those points. A reservoir's basin is that of the USGS
+gauge below its dam (`BELOW_DAM` in `points.py`), since the NLDI has no outline for a dam; the page names the
+gauge and sets the outline's area beside the drainage area USGS publishes there. The two agree within 2% at 13
+reservoirs; the outline is 7% smaller at Shasta and at Isabella. The other weather panels are at the point.
+`basins.py` also writes each outline to `outlines.json`, thinned to at most 200 points a ring, and the map draws
+the outline of the selected point.
 A gauge's page has three weather charts, basin rain, IVT and soil moisture, and the freezing level where its
 lowest value of the next 72 hours is below the highest of the basin's points; a reservoir has all seven.
 

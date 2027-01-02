@@ -3,7 +3,7 @@
 import json
 
 import basins
-from points import GAUGES
+from points import BELOW_DAM, GAUGES, RESERVOIRS
 
 SQUARE = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
 # An L: the unit square without its upper right quarter.
@@ -32,9 +32,44 @@ def test_the_area_of_a_one_degree_square():
     assert abs(basins.area_sq_mi([square, square]) / 7472 - 1) < 0.01  # parts add up
 
 
-def test_basins_json_has_every_gauge():
+def test_basins_json_has_every_point():
     saved = json.loads(basins.FILE.read_text())
-    assert set(saved) == set(GAUGES) and saved == basins.BASINS
+    assert set(saved) == set(GAUGES) | set(RESERVOIRS) and saved == basins.BASINS
     for lid, b in saved.items():
         assert b["area_sq_mi"] > 0 and 1 <= len(b["samples"]) <= basins.SAMPLES, lid
         assert all(32 < lat < 42.5 and -125 < lon < -114 for lat, lon in b["samples"]), lid  # in California
+        assert b.get("usgs") == (BELOW_DAM[lid][0] if lid in RESERVOIRS else None), lid  # a reservoir names its gauge
+
+
+def test_a_thinned_ring_keeps_its_shape():
+    import math
+
+    circle = [[math.cos(2 * math.pi * k / 1000), 40 + math.sin(2 * math.pi * k / 1000)] for k in range(1000)]
+    kept = basins.thin(circle)
+    assert len(kept) == basins.MOST and kept[0] == circle[0]
+    assert abs(basins.area_sq_mi([kept]) / basins.area_sq_mi([circle]) - 1) < 0.01
+    assert len(basins.thin(circle + circle[:1])) <= basins.MOST  # one point over the limit halves the ring
+    assert basins.thin(SQUARE) == SQUARE  # a ring under the limit comes back as it is
+
+
+def test_outlines_json_has_every_point():
+    saved = json.loads(basins.OUTLINE_FILE.read_text())
+    assert set(saved) == set(GAUGES) | set(RESERVOIRS) and saved == basins.OUTLINES
+    for lid, rings in saved.items():
+        assert all(3 <= len(ring) <= basins.MOST for ring in rings), lid
+        assert all(32 < lat < 42.5 and -125 < lon < -114 for ring in rings for lat, lon in ring), lid
+        drawn = basins.area_sq_mi([[[lon, lat] for lat, lon in ring] for ring in rings])  # the area takes lon first
+        assert abs(drawn / basins.BASINS[lid]["area_sq_mi"] - 1) < 0.03, lid
+
+
+def test_a_reservoir_basin_is_near_the_published_area():
+    # the outline is the gauge's below the dam; Shasta and Isabella come out 7% under what USGS publishes
+    assert set(BELOW_DAM) == set(RESERVOIRS)
+    for lid in RESERVOIRS:
+        b = basins.BASINS[lid]
+        assert abs(b["area_sq_mi"] / b["published_sq_mi"] - 1) < 0.10, lid
+
+
+def test_published_areas_are_read_from_a_usgs_site_file():
+    rdb = "# a comment\nagency_cd\tsite_no\tdrain_area_va\n5s\t15s\t8s\nUSGS\t11446220\t1863\nUSGS\t11270000\t1037\n"
+    assert basins.published(rdb) == {"11446220": 1863.0, "11270000": 1037.0}
