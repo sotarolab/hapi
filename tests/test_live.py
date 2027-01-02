@@ -95,6 +95,36 @@ def test_a_rating_curve_is_archived_when_it_changes(tmp_path, monkeypatch):
     assert len(saved()) == 2
 
 
+def test_cdec_storage_and_outflow_are_read_per_station(tmp_path, monkeypatch):
+    row = lambda sta, sensor, when, value: {"stationId": sta, "SENSOR_NUM": sensor, "date": when, "value": value}
+    hourly = [
+        row("FOL", 23, "2026-11-17 22:00", 2300),
+        row("FOL", 23, "2026-11-17 23:00", -9999),  # CDEC's missing marker
+        row("FOL", 15, "2026-11-17 22:00", 438000),
+        row("FOL", 15, "2026-11-17 23:00", 438384),
+        row("MIL", 15, "2026-11-17 23:00", None),  # a station with no value at all
+    ]
+    daily = [row("FOL", 94, "2026-11-14 0:00", 560000), row("FOL", 94, "2026-11-15 0:00", 566823)]
+    asked = []
+
+    def fetch(url, *a, **k):
+        asked.append(url)
+        return json.dumps(daily if "dur_code=D" in url else hourly).encode()
+
+    monkeypatch.setattr(live, "fetch", fetch)
+    now = datetime(2026, 11, 18, 8, tzinfo=UTC)
+    assert live.reservoir_ops(tmp_path, now) == 0 and len(asked) == 2  # two requests serve every station
+    assert "Stations=COY,WRS,ORO,SHA,FOL" in asked[0] and "SensorNums=23,15&dur_code=H" in asked[0]
+    fol = json.loads((tmp_path / "reservoir_ops" / "FOLC1.json").read_text())
+    assert fol["times"] == ["2026-11-18T06:00Z", "2026-11-18T07:00Z"]  # 22:00 and 23:00 PST
+    assert fol["outflow_cfs"] == [2300, None] and fol["storage_af"] == [438000, 438384]
+    assert (fol["top_af"], fol["top_day"]) == (566823, "2026-11-15")  # the newest day CDEC has posted
+    assert sorted(p.name for p in (tmp_path / "reservoir_ops").iterdir()) == ["FOLC1.json"]  # MIL said nothing
+    monkeypatch.setattr(live, "fetch", lambda url, *a, **k: None)  # CDEC down: counted, the files left alone
+    assert live.reservoir_ops(tmp_path, now) == 1
+    assert json.loads((tmp_path / "reservoir_ops" / "FOLC1.json").read_text()) == fol
+
+
 def test_gauge_record_appends_and_never_shrinks(tmp_path):
     seen = lambda hour: datetime(2026, 11, 30, hour, 41, tzinfo=UTC)
     obs = {"times": ["2026-11-30T21:00:00Z", "2026-11-30T22:00:00Z"], "cfs": [204, 210], "stage_ft": [4.51, 4.6]}

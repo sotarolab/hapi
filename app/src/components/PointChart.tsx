@@ -47,6 +47,7 @@ export function PointChart({ point, log, view = 'flow', height = 300, since, pas
     const older = revisions ? (point.official_history ?? []).filter((h) => h.issued !== point.official?.issued) : []
     const xs = new Set<number>()
     if (!stage) point.obs.forEach(([d]) => xs.add(noon(d)))
+    if (!stage) point.lines?.forEach((l) => l.times.forEach((t) => xs.add(hour(t))))
     point.hefs?.dates.forEach((d) => xs.add(when(d)))
     Object.values(point.models).forEach((m) => m.dates.forEach((d) => xs.add(when(d))))
     past.forEach((f) => f.times.forEach((t) => xs.add(when(t))))
@@ -108,6 +109,11 @@ export function PointChart({ point, log, view = 'flow', height = 300, since, pas
         const dots = point.kind === 'gauge' ? { points: { show: true, size: 4, stroke: css('--obs'), fill: css('--obs') } } : {}
         line('Observed, hourly', rgba(css('--obs'), 0.7), hourly, { width: 1, ...dots })
       }
+      point.lines?.forEach((l) => {
+        const v = col()
+        l.times.forEach((t, k) => put(v, hour(t), l.values[k]))
+        line(l.label, css(l.colour), v, { width: 1.5 })
+      })
     }
     // The bands, in the view's unit: the stage view takes the feet site.py read off the rating curve (`ft`),
     // and a band without them is not drawn there.

@@ -526,6 +526,107 @@ def test_a_reservoir_keeps_its_tiles(tmp_path):
     ]
 
 
+def ops_file(folder: Path, lid: str, outflow: list, storage: list, top: float | None = 500_000):
+    """A reservoir's operation file: hourly values ending 2026-11-18 03Z, and its top of conservation."""
+    hours = [datetime(2026, 11, 18, 3, tzinfo=UTC) - timedelta(hours=h) for h in reversed(range(len(outflow)))]
+    ops = {"times": [f"{t:%Y-%m-%dT%H:%MZ}" for t in hours], "outflow_cfs": outflow, "storage_af": storage}
+    (folder / "reservoir_ops").mkdir(exist_ok=True)
+    (folder / "reservoir_ops" / f"{lid}.json").write_text(
+        json.dumps({**ops, "top_af": top, "top_day": "2026-11-15" if top else None})
+    )
+
+
+def test_storage_above_top_of_conservation_is_flagged(tmp_path):
+    storage = lambda af, top: site.ops_tiles({**ops, "storage_af": [af], "top_af": top}, None, "FOLC1")[0]
+    ops = {"times": ["2026-11-18T03:00Z"], "outflow_cfs": [None], "top_day": "2026-11-15"}
+    above = storage(523_600, 500_000)
+    assert (above["label"], above["value"], above["flag"]) == ("Storage", "524 TAF", "warn")
+    assert above["note"] == (
+        "in the flood pool: 23.6 TAF above top of conservation (500 TAF, Nov 15) · Nov 18 03Z (Nov 17, 7 pm PST)"
+    )
+    below = storage(438_384, 566_823)
+    assert below["flag"] is None and below["note"].startswith(
+        "77% of top of conservation (567 TAF, Nov 15) · 128 TAF of space below it · Nov 18 03Z"
+    )
+    alone = storage(18_486, None)  # a reservoir with no top of conservation: the storage and its hour
+    assert (alone["value"], alone["note"], alone["flag"]) == ("18.5 TAF", "Nov 18 03Z (Nov 17, 7 pm PST)", None)
+
+
+def test_an_outflow_step_is_flagged(tmp_path):
+    def outflow(before, now, hours=24):
+        """The tile for `hours` hourly values at `before` cfs, then 24 at `now`, the newest twice as high."""
+        values = [before] * hours + [now] * 23 + [2 * now]
+        at = [datetime(2026, 11, 18, 3, tzinfo=UTC) - timedelta(hours=h) for h in reversed(range(len(values)))]
+        ops = {"times": [f"{t:%Y-%m-%dT%H:%MZ}" for t in at], "outflow_cfs": values, "storage_af": [None] * len(at)}
+        return site.ops_tiles({**ops, "top_af": None, "top_day": None}, None, "FOLC1")[0]
+
+    step = outflow(1000, 1536)  # a day's mean of 1,600 cfs with its last hour at 3,072
+    assert (step["label"], step["value"], step["flag"]) == ("Outflow, 24 h mean", "1,600 cfs", "warn")
+    assert step["note"] == (
+        "+600 cfs on the 24 h before · newest hour 3,072 cfs, Nov 18 03Z (Nov 17, 7 pm PST)"
+        " · flagged at 1.5 times and 500 cfs more than the 24 h before"
+    )
+    assert outflow(1000, 1344)["flag"] is None  # 1,400: 1.4 times, and under 500 cfs more
+    assert outflow(4000, 4416)["flag"] is None  # 4,600: 600 cfs more, but under 1.5 times
+    assert outflow(100, 192)["flag"] is None  # 200: twice, but 100 cfs more
+    assert outflow(1600, 960)["note"].startswith("-600 cfs on the 24 h before")
+    short = outflow(1000, 1536, hours=17)  # under 18 hours the day before: no change, no flag
+    assert short["flag"] is None and short["note"].startswith("newest hour 3,072 cfs")
+    assert outflow(None, 1536)["flag"] is None  # no value the day before
+
+
+def test_five_day_inflow_is_in_acre_feet(tmp_path):
+    rows = ["GMT,FOLC1,FOLC1", ",SQME,SQME", "2026-11-14 12:00:00,0.5,0.5", "2026-11-15 12:00:00,0.7,0.7"]
+    rows += [f"2026-11-{day} 12:00:00,1.0,2.0" for day in range(16, 22)]  # six days: only the first five count
+    for lid in ("FOLC1", "ISAC1"):
+        (tmp_path / "hefs_daily" / lid).mkdir(parents=True)
+        (tmp_path / "hefs_daily" / lid / "20261114T123000Z.gz").write_bytes(gzip.compress("\n".join(rows).encode()))
+    volumes = site.inflow_volumes(tmp_path, "FOLC1")
+    assert [round(v) for v in volumes] == [9917, 19835]  # 1,000 and 2,000 cfs for five days
+    ops_file(tmp_path, "FOLC1", [1000.0, 1200.0], [400_000, 401_000])
+    site.build(tmp_path, datetime(2026, 11, 18, 4, tzinfo=UTC))
+    page = lambda lid: json.loads((tmp_path / "site" / "points" / f"{lid}.json").read_text())
+    fol = page("FOLC1")
+    assert [t["label"] for t in fol["tiles"]] == [
+        "HEFS median, day 1",
+        "Storage",
+        "Outflow, 24 h mean",
+        "HEFS inflow, next 5 days",
+    ]
+    inflow = fol["tiles"][-1]
+    assert inflow["value"] == "9.9 TAF" and inflow["note"] == (
+        "5-95% of 2 members: 9.9 to 19.8 TAF · HEFS forecasts a flow nearer full natural flow here, not this inflow"
+    )
+    assert page("ISAC1")["tiles"][-1]["note"] == "5-95% of 2 members: 9.9 to 19.8 TAF"  # HEFS matches its inflow
+    assert (
+        fol["lines"]
+        == [
+            {
+                "label": "Outflow, hourly",
+                "colour": "--official",
+                "times": fol["lines"][0]["times"],
+                "values": [1000.0, 1200.0],
+            }
+        ]
+        and fol["lines"][0]["times"][-1] == "2026-11-18T03:00Z"
+    )
+    short = rows[:6]  # two days after the issue day: no five-day volume
+    (tmp_path / "hefs_daily" / "FOLC1" / "20261114T123000Z.gz").write_bytes(gzip.compress("\n".join(short).encode()))
+    assert site.inflow_volumes(tmp_path, "FOLC1") is None and site.inflow_volumes(tmp_path, "SHDC1") is None
+
+
+def test_a_reservoir_without_the_sensors_has_no_flag(tmp_path):
+    make_fixture(tmp_path)
+    ops_file(tmp_path, "SHDC1", [None, None], [None, None], top=3_000_000)  # a top of conservation and nothing else
+    site.build(tmp_path, datetime(2026, 11, 15, tzinfo=UTC))
+    page = lambda lid: json.loads((tmp_path / "site" / "points" / f"{lid}.json").read_text())
+    fol = page("FOLC1")  # no operation file, and a HEFS file too short for a five-day volume
+    assert [t["label"].split(" ")[0] for t in fol["tiles"]] == ["Observed", "HEFS"] and fol["lines"] == []
+    assert all(t["flag"] is None for t in fol["tiles"])
+    assert page("SHDC1")["tiles"] == [] and page("SHDC1")["lines"] == []
+    assert site.ops_tiles(None, None, "FOLC1") == []
+
+
 def test_a_gauge_wears_the_category_its_official_forecast_reaches(tmp_path):
     official_peak(tmp_path, "GUEC1", 33.0)  # above minor (32 ft), below moderate (37 ft)
     official_peak(tmp_path, "HOPC1", 28.0)  # below action (29 ft)

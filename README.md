@@ -88,7 +88,7 @@ and stopped. Each model's retrospective skill is in that package; the live score
     python weather.py          # writes data/weather/<point>/<UTC time>.gz: the weather forecast at each point
     python ivt_field.py        # writes data/ivt_gfs/<cycle>.gz and data/synoptic_gfs/<cycle>.gz, once per forecast cycle
     python score.py            # refreshes data/cdec_inflow/<station>.csv, writes data/scores/inflow_daily.csv
-    python live.py             # writes data/live/<point>.json, appends to data/gauge_obs/, keeps data/nwps_rating/
+    python live.py             # writes data/live/ and data/reservoir_ops/, appends to data/gauge_obs/, keeps data/nwps_rating/
     python site.py             # writes data/site/: what the page reads
     python provenance.py <clone of the data branch>   # checks the two rules from its commit history
     python retro.py hindcast 2015-10-01 2025-09-30 && python score.py hindcast   # past HEFS issues, scored apart
@@ -121,6 +121,11 @@ Live: `live.py` rewrites `data/live/<lid>.json` every run with the week's hourly
 categories in cfs, read off the gauge's NWS rating curve. The curve itself is kept under
 `data/nwps_rating/<gauge>/`, a new file each time NWS changes it; `site.py` reads the newest to give a forecast
 flow as a stage in feet on a gauge's tiles.
+
+Reservoir operation: `live.py` also rewrites `data/reservoir_ops/<point>.json` from CDEC every run: the week's
+hourly outflow (sensor 23) and storage (sensor 15) and the newest daily top of conservation storage (sensor 94),
+above which a reservoir is in its flood pool. The page gives storage against it, the mean outflow of the newest
+24 hours against the 24 before (flagged at 1.5 times and 500 cfs more) and the volume HEFS expects over five days.
 
 Observations as published: the feeds revise their values, so two logs keep what was first published. `score.py`
 appends to `data/cdec_inflow_log/<station>.csv` each day's inflow the first time it appears and each time it

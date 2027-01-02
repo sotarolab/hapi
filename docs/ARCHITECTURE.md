@@ -129,6 +129,7 @@ flowchart TB
 | `scores/` | `score.py` | One row per scored forecast day, product, point and lead |
 | `live/` | `live.py` | The week's hourly flow per point and each gauge's flood categories in cfs |
 | `gauge_obs/` | `live.py` | The gauges' observed flow and stage for good, one file per gauge and day; each value as first seen and every revision |
+| `reservoir_ops/` | `live.py` | The week's hourly outflow and storage and the newest top of conservation per reservoir, from CDEC sensors 23, 15 and 94; rewritten every run, CDEC keeps the history |
 | `nwps_rating/` | `live.py` | Each gauge's NWS rating curve (stage in ft against flow in cfs) as NWS gave it, a new file each time it changes; `site.py` turns a forecast flow into a stage with the newest |
 | `site/` | `site.py` | The JSON the page reads: `index.json`, `points/<point>.json` and `ivt.json` |
 
@@ -211,6 +212,11 @@ it predicts; a hindcast has no such proof. The hindcast folder is ignored by git
 - **The HEFS fan is hourly at a gauge and daily at a reservoir.** At a gauge it comes from the newest hourly
   file and starts the hour after the build; the hours before it are the past fans', so no hour is drawn twice.
   At a reservoir it is the daily file's 24-hour means, each drawn at 12Z of its day, as observed daily inflow is.
+- **A release flag is a rule of thumb.** A reservoir's outflow tile is flagged when the mean of its newest 24
+  hours is at least 1.5 times the mean of the 24 before and at least 500 cfs more (`RELEASE_RATIO`,
+  `RELEASE_STEP` in `site.py`); means, because hourly outflow swings with power generation (Shasta, 300 to
+  3,400 cfs within a day). The two numbers are first guesses, not tuned on past releases. Storage is flagged
+  above the top of conservation CDEC publishes, which it posts two or three days late.
 - **A gauge's chart opens in stage, and its bands there are flows read off the rating curve.** `site.py`
   gives each band of a gauge its quantiles in feet as well, from the newest curve in `nwps_rating/`; a flow
   past an end of the curve has no stage, so a band stops there (Guerneville's curve ends at 50 ft and
