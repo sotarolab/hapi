@@ -116,7 +116,8 @@ def test_a_model_that_stopped_issuing_is_not_drawn(tmp_path):
 def test_an_hourly_model_not_issued_for_six_hours_is_not_drawn(tmp_path):
     d = tmp_path / "forecasts" / "old_hourly" / "GUEC1"
     d.mkdir(parents=True)
-    (d / "2026-11-18T04Z.csv").write_text("time,lead,q05,q25,q50,q75,q95\n2026-11-18T05:00Z,1,1,2,3,4,5\n")
+    rows = "".join(f"2026-11-18T{4 + k:02d}:00Z,{k},1,2,3,4,5\n" for k in range(1, 9))  # hours 05Z to 12Z
+    (d / "2026-11-18T04Z.csv").write_text("time,lead,q05,q25,q50,q75,q95\n" + rows)
     soon, later = datetime(2026, 11, 18, 9, tzinfo=UTC), datetime(2026, 11, 18, 11, tzinfo=UTC)
     assert list(site.models_latest(tmp_path, "GUEC1", soon)) == ["old_hourly"]
     assert site.models_latest(tmp_path, "GUEC1", later) == {}
@@ -249,8 +250,9 @@ def test_gauge_page_carries_the_newest_hourly_model_forecast(tmp_path):
     model = json.loads((tmp_path / "site" / "points" / "GUEC1.json").read_text())["models"][
         "quantile_flow_hourly_v1_s0"
     ]
-    assert model["issued"] == "2026-11-18T06Z" and model["dates"] == ["2026-11-18T07:00Z", "2026-11-18T08:00Z"]
-    assert model["q50"] == [1000, 1050] and model["first"] == "next hour"
+    # built at 07Z: the 07Z value is an hour already here, so the fan starts at 08Z
+    assert model["issued"] == "2026-11-18T06Z" and model["dates"] == ["2026-11-18T08:00Z"]
+    assert model["q50"] == [1050] and model["first"] == "next hour"
 
 
 ALERTS = [
@@ -372,6 +374,87 @@ def test_the_map_legend_lists_each_status_once_in_order(tmp_path):
     assert "official forecast" in index["legend"]["note"]
     worn = [{k: v for k, v in p["status"].items() if k != "faint"} for p in index["points"]]
     assert all(w in items for w in worn) and items[5] in worn
+
+
+def test_a_gauge_hefs_fan_is_hourly_and_starts_after_the_build(tmp_path):
+    now = datetime(2026, 11, 18, 5, tzinfo=UTC)
+    at = lambda **ahead: f"{now + timedelta(**ahead):%Y-%m-%d %H:%M:%S}"
+    rows = [f"{at(hours=h)},1.0,2.0,3.0,-999,5.0" for h in (-1, 0, 1, 2)]  # kcfs, one member missing
+    rows += [
+        f"{at(hours=3)},-999,-999,-999,-999,-999",
+        f"{at(days=15)},1.0,1.0,1.0,1.0,1.0",
+        f"{at(days=15, hours=1)},9,9,9,9,9",
+    ]
+    hourly_hefs(tmp_path, "GUEC1", "20261118T034000Z", rows)
+    fan = site.hefs_hourly_latest(tmp_path, "GUEC1", now)
+    # the hour of the build and the one before are past; an hour with no member is absent; day 15 is the last
+    assert fan["dates"] == ["2026-11-18T06:00Z", "2026-11-18T07:00Z", "2026-12-03T05:00Z"]
+    assert [fan[k][0] for k in ("p05", "p25", "p50", "p75", "p95")] == site.percentiles([1000, 2000, 3000, 5000])
+    assert fan["p50"] == [3000, 3000, 1000] and fan["issued"] == "20261118T034000Z"
+    assert site.hefs_hourly_latest(tmp_path, "HOPC1", now) is None  # no file
+    assert site.hefs_hourly_latest(tmp_path, "GUEC1", now + timedelta(days=30)) is None  # no hour ahead
+
+
+def test_the_fans_of_a_gauge_share_no_hour(tmp_path):
+    now, model = datetime(2026, 11, 18, 7, tzinfo=UTC), "quantile_flow_hourly_v2_s0"
+    hourly_hefs(tmp_path, "GUEC1", "20261118T034000Z", [f"2026-11-18 {h:02d}:00:00,0.5,1.0,1.5" for h in range(3, 12)])
+    d = tmp_path / "forecasts" / model / "GUEC1"
+    d.mkdir(parents=True)
+    for issue in (4, 6):
+        rows = "".join(f"2026-11-18T{issue + k:02d}:00Z,{k},1,2,3,4,5\n" for k in range(1, 6))
+        (d / f"2026-11-18T{issue:02d}Z.csv").write_text("time,lead,q05,q25,q50,q75,q95\n" + rows)
+    site.build(tmp_path, now)
+    point = json.loads((tmp_path / "site" / "points" / "GUEC1.json").read_text())
+    current = {"HEFS": point["hefs"]["dates"], model: point["models"][model]["dates"]}
+    assert {f["product"] for f in point["past"]["fans"]} == set(current)
+    for f in point["past"]["fans"]:
+        assert f["times"][-1] == "2026-11-18T07:00Z" < current[f["product"]][0] == "2026-11-18T08:00Z"
+
+
+def test_a_reservoir_keeps_its_daily_hefs_fan(tmp_path):
+    make_fixture(tmp_path)
+    hourly_hefs(tmp_path, "FOLC1", "20261114T174000Z", ["2026-11-15 05:00:00,9.0,9.0"])  # not read at a reservoir
+    site.build(tmp_path, datetime(2026, 11, 15, tzinfo=UTC))
+    fol = json.loads((tmp_path / "site" / "points" / "FOLC1.json").read_text())
+    assert fol["hefs"]["dates"] == ["2026-11-14", "2026-11-15"] and fol["hefs"]["p50"] == [700, 1000]
+
+
+def test_the_hefs_tile_of_a_reservoir_is_day_one(tmp_path):
+    make_fixture(tmp_path)
+    site.build(tmp_path, datetime(2026, 11, 15, tzinfo=UTC))
+    fol = json.loads((tmp_path / "site" / "points" / "FOLC1.json").read_text())
+    tile, h = fol["hefs_tile"], fol["hefs"]
+    assert (tile["label"], tile["value"], tile["flag"]) == ("HEFS median, day 1", "1,000 cfs", None)
+    assert tile["note"] == f"5-95%: {h['p05'][1]:,} to {h['p95'][1]:,} · issued {h['issued'][:8]}"
+    assert site.hefs_tile(None) is None and site.hefs_tile({**h, "dates": h["dates"][:1]}) is None  # no day 1
+    assert [site.flow_text(v) for v in (9_999, 19_740, 123_400)] == ["9,999", "19.7K", "123K"]
+
+
+def test_the_hefs_tile_of_a_gauge_is_the_ensemble_peak(tmp_path):
+    now = datetime(2026, 11, 18, 4, tzinfo=UTC)
+    hourly_hefs(
+        tmp_path,
+        "GUEC1",
+        "20261118T034000Z",
+        [
+            "2026-11-18 03:00:00,9.0,9.0,9.0,9.0,9.0",  # an hour already past is no peak
+            "2026-11-18 04:00:00,0.1,0.2,0.3,0.4,0.5",
+            "2026-11-18 05:00:00,0.1,0.1,3.0,0.1,0.1",  # the third member peaks here, the others the hour before
+            "2026-11-24 05:00:00,7.0,7.0,7.0,7.0,7.0",  # past the five days counted
+        ],
+    )
+    tile = site.hefs_tile(None, site.member_peaks(tmp_path, "GUEC1", now))
+    assert (tile["label"], tile["value"]) == ("HEFS peak, next 5 days", "400 cfs")  # peaks 100, 200, 3,000, 400, 500
+    assert (
+        tile["note"]
+        == "5-95% of 5 members' peaks: 100 to 3,000 · each at its own hour, by Nov 18 05Z (Nov 17, 9 pm PST)"
+    )
+    # the chance of flood counts the same peaks: one of the five is above minor flood, 1,000 cfs
+    assert site.flood_chance(tmp_path, "GUEC1", ALERTS, now)["sentence"].startswith("1 of 5 HEFS ensemble members")
+    site.build(tmp_path, now)
+    point = json.loads((tmp_path / "site" / "points" / "GUEC1.json").read_text())
+    assert point["hefs_tile"] == tile and point["hefs"]["dates"] == ["2026-11-18T05:00Z", "2026-11-24T05:00Z"]
+    assert site.member_peaks(tmp_path, "HOPC1", now) is None and site.hefs_tile(None, None) is None
 
 
 def official_file(folder: Path, lid: str, archived: datetime, issued: datetime, peak_ft: float):

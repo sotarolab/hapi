@@ -62,6 +62,7 @@ QUANTILES = ["q05", "q25", "q50", "q75", "q95"]
 # official forecast beside it (111 hours on 2026-12-29), so the two describe the same storm. It counts from
 # the build time, not the file's: a new file comes once or twice a day, and an hour already past is no chance.
 FLOOD_DAYS = 5
+FAN_DAYS = 15  # a gauge's hourly HEFS fan runs as far ahead as the daily fan of a reservoir
 # What the page calls each model, until caudal writes a MODEL.json that names it. A product not listed keeps its own name.
 MODEL_LABELS = {
     "quantile_inflow_v2_s0": "caudal daily inflow v2",
@@ -120,6 +121,58 @@ def hefs_latest(out: Path, lid: str) -> dict | None:
         "dates": [d.isoformat() for d in days],
         **{k: [round(v) for v in c] for k, c in zip(["p05", "p25", "p50", "p75", "p95"], cols)},
     }
+
+
+def hefs_hourly_latest(out: Path, lid: str, now: datetime) -> dict | None:
+    """A gauge's HEFS fan, in hefs_latest's shape with hours for dates: from its newest hourly file, the
+    quantiles of the members at each hour after `now`, for FAN_DAYS days. It is hourly flow, like the river
+    beside it and the past fans before it, and the hours up to `now` are left to past_forecasts, so no hour is
+    drawn twice. None with no file or no hour ahead."""
+    p = newest(out / "hefs_hourly" / lid, ".gz")
+    if p is None:
+        return None
+    rows = [
+        (t, percentiles(members))
+        for t, values in read_hefs_hourly(p)[1]
+        if now < t <= now + timedelta(days=FAN_DAYS) and (members := [v for v in values if v is not None])
+    ]
+    if not rows:
+        return None
+    return {
+        "issued": p.stem,
+        "dates": [f"{t:%Y-%m-%dT%H:%MZ}" for t, _ in rows],
+        **{k: [round(q[i]) for _, q in rows] for i, k in enumerate(["p05", "p25", "p50", "p75", "p95"])},
+    }
+
+
+def flow_text(cfs: float) -> str:
+    """A flow as a tile writes it: whole under 10,000 cfs, in thousands above ("6,050", "19.7K", "123K")."""
+    return f"{cfs:,.0f}" if cfs < 10_000 else f"{cfs / 1000:.{0 if cfs >= 100_000 else 1}f}K"
+
+
+def hefs_tile(hefs: dict | None, peaks: tuple[datetime, datetime, list[float]] | None = None) -> dict | None:
+    """The HEFS tile of a point, in the weather tiles' shape. With `peaks` (member_peaks, a gauge): the median
+    of the members' peaks over the days the chance of flood counts, with their 5 to 95% range. Without (a
+    reservoir): the median of day 1, the day after the issue day, from the daily fan `hefs`. None when there
+    is nothing to say."""
+    if peaks:
+        _, until, cfs = peaks
+        low, mid, high = percentiles(cfs, (0.05, 0.5, 0.95))
+        return {
+            "label": f"HEFS peak, next {FLOOD_DAYS} days",
+            "value": f"{flow_text(mid)} cfs",
+            "note": f"5-95% of {len(cfs)} members' peaks: {flow_text(low)} to {flow_text(high)} · "
+            f"each at its own hour, by {both_times(until)}",
+            "flag": None,
+        }
+    if hefs and len(hefs["dates"]) > 1 and len(hefs["dates"][0]) == 10:
+        return {
+            "label": "HEFS median, day 1",
+            "value": f"{flow_text(hefs['p50'][1])} cfs",
+            "note": f"5-95%: {flow_text(hefs['p05'][1])} to {flow_text(hefs['p95'][1])} · issued {hefs['issued'][:8]}",
+            "flag": None,
+        }
+    return None
 
 
 def model_label(product: str) -> str:
@@ -190,6 +243,10 @@ def models_latest(out: Path, lid: str, now: datetime) -> dict:
         with p.open() as f:
             rows = list(csv.DictReader(f))
         hourly = "time" in rows[0]  # an hourly product: each value is drawn at its hour, a daily one at its day
+        if hourly:  # the hours up to now are drawn by past_forecasts
+            rows = [r for r in rows if r["time"] > f"{now:%Y-%m-%dT%H:%MZ}"]
+            if not rows:
+                continue
         models[d.name] = {
             "label": model_label(d.name),
             "issued": p.stem,
@@ -211,28 +268,36 @@ def read_hefs_hourly(p: Path) -> tuple[datetime, list[tuple[datetime, list[float
     return datetime.strptime(p.stem, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC), rows
 
 
-def flood_chance(out: Path, lid: str, alerts: list[dict], now: datetime) -> dict | None:
-    """How likely each flood category is at a gauge, from its newest hourly HEFS file: the share of members whose
-    peak, in the FLOOD_DAYS days after `now`, reaches the category's flow. Returned as one
-    tile in the weather tiles' shape, about the minor category (the lowest the gauge has, without one), and
-    that category's share as `chance`. None with no file, no hour ahead or no category that has a flow."""
+def member_peaks(out: Path, lid: str, now: datetime) -> tuple[datetime, datetime, list[float]] | None:
+    """(when the newest hourly HEFS file of a gauge was archived, the last hour counted, each member's peak in
+    cfs) over the FLOOD_DAYS days after `now`. None with no file or no hour ahead."""
     p = newest(out / "hefs_hourly" / lid, ".gz")
-    levels = [a for a in alerts if a.get("cfs") is not None]
-    if p is None or not levels:
+    if p is None:
         return None
     known, hours = read_hefs_hourly(p)
     until = now + timedelta(days=FLOOD_DAYS)
     ahead = [(t, values) for t, values in hours if now <= t <= until and any(v is not None for v in values)]
     traces = [[v for v in member if v is not None] for member in zip(*(values for _, values in ahead))]
     peaks = [max(trace) for trace in traces if trace]
-    if not peaks:
+    return (known, ahead[-1][0], peaks) if peaks else None
+
+
+def flood_chance(out: Path, lid: str, alerts: list[dict], now: datetime) -> dict | None:
+    """How likely each flood category is at a gauge, from its newest hourly HEFS file: the share of members whose
+    peak, in the FLOOD_DAYS days after `now`, reaches the category's flow. Returned as one
+    tile in the weather tiles' shape, about the minor category (the lowest the gauge has, without one), and
+    that category's share as `chance`. None with no file, no hour ahead or no category that has a flow."""
+    levels = [a for a in alerts if a.get("cfs") is not None]
+    found = member_peaks(out, lid, now) if levels else None
+    if found is None:
         return None
+    known, until, peaks = found
     counts = {a["label"]: sum(peak >= a["cfs"] for peak in peaks) for a in levels}
     main = "Minor" if "Minor" in counts else levels[0]["label"]
     half = lambda label: 2 * counts.get(label, 0) >= len(peaks)
     stamp = lambda t: f"{t:%b} {t.day} {t:%HZ}"
     what = f"{main.lower()} {'stage' if main == 'Action' else 'flood'}"
-    by = both_times(ahead[-1][0])
+    by = both_times(until)
     return {
         "chance": counts[main] / len(peaks),
         "of": main.lower(),
@@ -403,7 +468,10 @@ def chart_note(past: bool, levels: bool, issues: int) -> str:
     """The sentences under a point's chart, one for each thing it draws that its legend has no room to explain."""
     note = "A band runs from the 5% to the 95% quantile of a forecast, darker from 25% to 75%, around its median."
     if past:
-        note += " Before now, a band is what that forecast said the chosen lead ahead of each observed hour."
+        note += (
+            " Before now, a band is what that forecast said the chosen lead ahead of each observed hour; after"
+            " now it is the newest forecast, hour by hour."
+        )
     if levels:
         note += (
             " The flood categories are stages: the flow view draws each at its flow on the rating curve, where"
@@ -819,6 +887,7 @@ def build(out: Path, now: datetime) -> dict:
         archive_days |= {p.stem[:8] for p in files}
         obs_path = out / "cdec_inflow" / f"{SCORED.get(lid, '')}.csv"
         obs = sorted(read_obs(obs_path).items())[-OBS_DAYS:] if obs_path.exists() else []
+        hefs = hefs_latest(out, lid)
         point = {
             "lid": lid,
             "kind": "reservoir",
@@ -837,7 +906,8 @@ def build(out: Path, now: datetime) -> dict:
                     **point,
                     "obs": [[d.isoformat(), v] for d, v in obs],
                     "chart_note": chart_note(False, False, 0),
-                    "hefs": hefs_latest(out, lid),
+                    "hefs": hefs,
+                    "hefs_tile": hefs_tile(hefs),
                     "models": models_latest(out, lid, now),
                     "official": None,
                     "weather": weather_latest(out, lid),
@@ -890,7 +960,8 @@ def build(out: Path, now: datetime) -> dict:
                 {
                     **point,
                     "obs": [],
-                    "hefs": hefs_latest(out, lid),
+                    "hefs": hefs_hourly_latest(out, lid, now),
+                    "hefs_tile": hefs_tile(None, member_peaks(out, lid, now)),
                     "models": models_latest(out, lid, now),
                     "official": official,
                     "weather": weather_latest(out, lid),
