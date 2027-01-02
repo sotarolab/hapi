@@ -7,6 +7,7 @@ Run: python site.py [out_dir]   (default: data/)
 
 from __future__ import annotations
 
+import bisect
 import csv
 import gzip
 import json
@@ -58,6 +59,7 @@ STALE_HOURS_HOURLY = 6
 TRACE_LEADS = [(1, "1 h ahead"), (6, "6 h ahead"), (24, "24 h ahead")]
 TRACE_HOURS = 7 * 24
 QUANTILES = ["q05", "q25", "q50", "q75", "q95"]
+HEFS_QUANTILES = ["p05", "p25", "p50", "p75", "p95"]
 # The chance of flood counts the next five days of a HEFS file that runs thirty: about the span of the NWS
 # official forecast beside it (111 hours on 2026-12-29), so the two describe the same storm. It counts from
 # the build time, not the file's: a new file comes once or twice a day, and an hour already past is no chance.
@@ -157,29 +159,51 @@ def flow_text(cfs: float) -> str:
 
 
 def rating_stage(rating: list, flow: float) -> float | None:
-    """Stage at a flow by linear interpolation in a gauge's rating curve (pairs of stage and flow), the
-    inverse of live.rating_flow; None outside the curve."""
-    below = [p for p in rating if p[1] <= flow]
-    above = [p for p in rating if p[1] >= flow]
-    if not below or not above:
+    """Stage at a flow by linear interpolation in a gauge's rating curve, the inverse of live.rating_flow; None
+    outside the curve. `rating` is pairs of stage and flow in rising order of flow (rating_latest). The place
+    is found by bisection: a page turns thousands of flows into stages on curves of up to 6,000 points."""
+    i = bisect.bisect_left(rating, flow, key=lambda p: p[1])
+    if i == len(rating) or (i == 0 and rating[0][1] != flow):
         return None
-    (s0, f0), (s1, f1) = max(below, key=lambda p: p[1]), min(above, key=lambda p: p[1])
-    return s0 if f1 == f0 else s0 + (s1 - s0) * (flow - f0) / (f1 - f0)
+    (s0, f0), (s1, f1) = rating[max(i - 1, 0)], rating[i]
+    return s1 if f1 == flow else s0 + (s1 - s0) * (flow - f0) / (f1 - f0)
 
 
 def rating_latest(out: Path, lid: str) -> list[tuple[float, float]]:
-    """A gauge's newest archived NWS rating curve (live.py) as pairs of stage (ft) and flow (cfs); empty with none."""
+    """A gauge's newest archived NWS rating curve (live.py) as pairs of stage (ft) and flow (cfs), in rising
+    order of flow; empty with none."""
     p = newest(out / "nwps_rating" / lid, ".gz")
-    return [] if p is None else [(r["stage"], r["flow"]) for r in json.loads(gzip.decompress(p.read_bytes()))["data"]]
+    rows = [] if p is None else json.loads(gzip.decompress(p.read_bytes()))["data"]
+    return sorted(((r["stage"], r["flow"]) for r in rows), key=lambda pair: pair[1])
 
 
-def stage_text(rating: list, flow: float) -> str:
+def with_feet(fan: dict | None, rating: list, keys: list[str]) -> dict | None:
+    """A gauge's band with its quantiles in feet as well, under `ft`, for the stage view: each flow read off
+    the rating curve, None past an end of it. The band as it is where the gauge has no curve."""
+    if not fan or not rating:
+        return fan
+    feet = lambda cfs: None if (ft := rating_stage(rating, cfs)) is None else round(ft, 2)
+    return {**fan, "ft": {k: [feet(v) for v in fan[k]] for k in keys}}
+
+
+def peak_range(peaks: tuple[datetime, datetime, list[float]] | None, rating: list) -> str:
+    """The 5 to 95% range of the HEFS members' peaks (member_peaks) as stages, as the board writes it:
+    "26.8 to >50.0" where the range passes the top of the curve."""
+    if not peaks:
+        return "no ensemble"
+    if not rating:
+        return "no rating curve"
+    low, high = percentiles(peaks[2], (0.05, 0.95))
+    return f"{stage_text(rating, low, '>', '<')} to {stage_text(rating, high, '>', '<')}"
+
+
+def stage_text(rating: list, flow: float, above: str = "above ", below: str = "below ") -> str:
     """A flow as a stage in feet, "12.3"; past an end of the rating curve, "above 50.0" or "below 4.1"."""
     ft = rating_stage(rating, flow)
     if ft is not None:
         return f"{ft:.1f}"
     low, high = min(rating, key=lambda p: p[1]), max(rating, key=lambda p: p[1])
-    return f"above {high[0]:.1f}" if flow > high[1] else f"below {low[0]:.1f}"
+    return f"{above}{high[0]:.1f}" if flow > high[1] else f"{below}{low[0]:.1f}"
 
 
 def hefs_tile(
@@ -436,8 +460,8 @@ def board(gauges: list[dict]) -> dict:
     official forecast reaches, and a table of those near flooding (a category reached, or any ensemble chance),
     the nearest first, in the shape of the Lab's worded tables. `gauges` holds, per gauge, lid, name, `reached`
     (0 for no category, else 1 + its place in CATEGORIES), `chance` and `of` (flood_chance), `now_ft`,
-    `peak_ft`, `peak_at` and `ends` (the peak is the forecast's last hour, so the river is still rising where
-    the forecast stops). The table is None while no gauge is near."""
+    `peak_ft`, `peak_at`, `ends` (the peak is the forecast's last hour, so the river is still rising where
+    the forecast stops) and `ensemble_ft` (peak_range). The table is None while no gauge is near."""
     near = sorted(
         (g for g in gauges if g["reached"] or g["chance"]), key=lambda g: (g["reached"], g["chance"]), reverse=True
     )
@@ -464,6 +488,7 @@ def board(gauges: list[dict]) -> dict:
                 hour(datetime.strptime(g["peak_at"], "%Y-%m-%dT%H:%M:%SZ")) + (", rising" if g["ends"] else "")
                 if g["peak_at"]
                 else "",
+                g["ensemble_ft"],
                 STATUSES[1 + g["reached"]]["label"] if g["reached"] else "none",
                 f"{g['chance']:.0%} {g['of']}" if g["of"] else "no ensemble",
             ],
@@ -475,10 +500,20 @@ def board(gauges: list[dict]) -> dict:
     table = {
         "label": "Gauges nearest to flooding",
         "note": "The peak is the highest stage of the NWS official forecast in the hours ahead; where it is marked "
-        "rising it is the forecast's last hour and the river is still rising there. The chance is the share "
+        "rising it is the forecast's last hour and the river is still rising there. The ensemble peak is the 5 to "
+        f"95% range of the HEFS members' peaks over the next {FLOOD_DAYS} days, each flow read as a stage on the "
+        "gauge's rating curve (\">\" past the curve's top). The chance is the share "
         f"of HEFS ensemble members that reach the category within {FLOOD_DAYS} days: a raw count, not scored yet. "
         f"{n - len(near)} of {n} gauges are not listed: no category reached and no member reaching flood.",
-        "columns": ["Gauge", "Now, ft", "Official peak, ft", "Peak hour", "Category reached", "Ensemble chance"],
+        "columns": [
+            "Gauge",
+            "Now, ft",
+            "Official peak, ft",
+            "Peak hour",
+            "Ensemble peak, ft",
+            "Category reached",
+            "Ensemble chance",
+        ],
         "rows": rows,
     }
     return {"label": table["label"], "sentence": sentence, "table": table if rows else None}
@@ -580,7 +615,7 @@ def official_history(out: Path, lid: str, now: datetime) -> list[dict]:
     ]
 
 
-def chart_note(past: bool, levels: bool, issues: int) -> str:
+def chart_note(past: bool, levels: bool, issues: int, feet: bool = False) -> str:
     """The sentences under a point's chart, one for each thing it draws that its legend has no room to explain."""
     note = "A band runs from the 5% to the 95% quantile of a forecast, darker from 25% to 75%, around its median."
     if past:
@@ -592,6 +627,11 @@ def chart_note(past: bool, levels: bool, issues: int) -> str:
         note += (
             " The flood categories are stages: the flow view draws each at its flow on the rating curve, where"
             " the chart reaches it."
+        )
+    if feet:
+        note += (
+            " In the stage view a band is the forecast's flow read as a stage on the gauge's rating curve; it"
+            " stops where the curve does."
         )
     if issues > 1:
         note += (
@@ -1061,6 +1101,8 @@ def build(out: Path, now: datetime) -> dict:
         alerts = live.get("alerts", [])
         official = official_latest(out, lid)
         flood = flood_chance(out, lid, alerts, now)
+        rating = rating_latest(out, lid)
+        peaks = member_peaks(out, lid, now)
         peak_at, peak, _, ends = peak_ahead(official, now) or (None, None, None, False)
         reached = [CATEGORIES.index(a["label"].lower()) + 1 for a in alerts if peak is not None and peak >= a["ft"]]
         nearness[lid] = (max(reached, default=0), flood["chance"] if flood else 0)
@@ -1075,21 +1117,22 @@ def build(out: Path, now: datetime) -> dict:
                 "peak_ft": peak,
                 "peak_at": peak_at,
                 "ends": ends,
+                "ensemble_ft": peak_range(peaks, rating),
             }
         )
         point["status"] = {**STATUSES[1 + nearness[lid][0]], "faint": False}
         history = official_history(out, lid, now)
         past = past_forecasts(out, lid, now)
+        if past:
+            past = {**past, "fans": [with_feet(f, rating, QUANTILES) for f in past["fans"]]}
         (site / "points" / f"{lid}.json").write_text(
             json.dumps(
                 {
                     **point,
                     "obs": [],
-                    "hefs": hefs_hourly_latest(out, lid, now),
-                    "tiles": gauge_tiles(
-                        live, alerts, official, member_peaks(out, lid, now), rating_latest(out, lid), now
-                    ),
-                    "models": models_latest(out, lid, now),
+                    "hefs": with_feet(hefs_hourly_latest(out, lid, now), rating, HEFS_QUANTILES),
+                    "tiles": gauge_tiles(live, alerts, official, peaks, rating, now),
+                    "models": {k: with_feet(m, rating, QUANTILES) for k, m in models_latest(out, lid, now).items()},
                     "official": official,
                     "weather": weather_latest(out, lid, gauge=True),
                     "live": {k: v for k, v in live.items() if k != "alerts"} or None,
@@ -1097,7 +1140,7 @@ def build(out: Path, now: datetime) -> dict:
                     "flood": flood,
                     "summary": summary(live, alerts, official, flood, now),
                     "official_history": history,
-                    "chart_note": chart_note(past is not None, bool(alerts), len(history)),
+                    "chart_note": chart_note(past is not None, bool(alerts), len(history), bool(rating)),
                     "past": past,
                 }
             )

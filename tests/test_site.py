@@ -408,14 +408,64 @@ def test_rating_stage_inverts_rating_flow():
     )  # a flat stretch: one of its stages
 
 
+def rating_file(folder: Path, lid: str, rating: list):
+    """A gauge's archived rating curve, from pairs of stage (ft) and flow (cfs)."""
+    body = json.dumps({"data": [{"stage": s, "flow": f} for s, f in rating]}).encode()
+    (folder / "nwps_rating" / lid).mkdir(parents=True, exist_ok=True)
+    (folder / "nwps_rating" / lid / "20261118T034000Z.gz").write_bytes(gzip.compress(body))
+
+
+def test_a_gauge_fan_has_feet_within_the_rating_curve(tmp_path):
+    now, model = datetime(2026, 11, 18, 7, tzinfo=UTC), "quantile_flow_hourly_v2_s0"
+    make_fixture(tmp_path)  # a reservoir with a HEFS fan
+    for lid in ("GUEC1", "HOPC1"):
+        hourly_hefs(tmp_path, lid, "20261118T034000Z", [f"2026-11-18 {h:02d}:00:00,0.5,1.0,1.5" for h in range(3, 12)])
+    d = tmp_path / "forecasts" / model / "GUEC1"
+    d.mkdir(parents=True)
+    for issue in (4, 6):
+        rows = "".join(f"2026-11-18T{issue + k:02d}:00Z,{k},100,200,300,400,500\n" for k in range(1, 6))
+        (d / f"2026-11-18T{issue:02d}Z.csv").write_text("time,lead,q05,q25,q50,q75,q95\n" + rows)
+    rating_file(tmp_path, "GUEC1", [[11.0, 1000], [1.0, 0]])  # 100 cfs a foot up to 1,000 cfs, in any order
+    site.build(tmp_path, now)
+    page = lambda lid: json.loads((tmp_path / "site" / "points" / f"{lid}.json").read_text())
+    point = page("GUEC1")
+    hefs = point["hefs"]
+    assert hefs["p50"][0] == 1000 and hefs["ft"]["p50"] == [11.0] * len(hefs["dates"])  # the curve's top itself
+    assert hefs["ft"]["p05"][0] == round(1.0 + hefs["p05"][0] / 100, 2)
+    assert hefs["p95"][0] > 1000 and hefs["ft"]["p95"] == [None] * len(hefs["dates"])  # above the curve: no stage
+    fan = point["models"][model]
+    assert fan["ft"] == {k: [1.0 + v / 100 for v in fan[k]] for k in site.QUANTILES} and fan["ft"]["q50"][0] == 4.0
+    assert point["past"]["fans"] and all(
+        len(f["ft"][k]) == len(f["times"]) == len(f[k]) for f in point["past"]["fans"] for k in site.QUANTILES
+    )
+    assert "In the stage view a band is" in point["chart_note"]
+    bare = page("HOPC1")  # a gauge with no curve: its bands stay in cfs alone
+    assert "ft" not in bare["hefs"] and "In the stage view" not in bare["chart_note"]
+    assert "ft" not in page("FOLC1")["hefs"]  # a reservoir
+
+
+def test_the_board_gives_the_ensemble_peak_range(tmp_path):
+    for lid in ("GUEC1", "HEAC1", "HOPC1"):
+        official_peak(tmp_path, lid, 33.0)
+    for lid in ("GUEC1", "HEAC1"):  # five members peaking at 100 to 500 cfs
+        hourly_hefs(tmp_path, lid, "20261118T034000Z", ["2026-11-18 05:00:00,0.1,0.2,0.3,0.4,0.5"])
+    rating_file(tmp_path, "GUEC1", [[1.0, 0], [5.0, 400]])  # 100 cfs a foot, up to 400 cfs
+    table = site.build(tmp_path, datetime(2026, 11, 18, 4, tzinfo=UTC))["board"]["table"]
+    at = table["columns"].index("Ensemble peak, ft")
+    assert {r["lid"]: r["cells"][at] for r in table["rows"]} == {
+        "GUEC1": "2.0 to >5.0",  # 100 cfs is 2 ft; 500 cfs is past the curve's top
+        "HEAC1": "no rating curve",
+        "HOPC1": "no ensemble",
+    }
+    assert "The ensemble peak is the 5 to 95% range" in table["note"]
+
+
 def gauge_page(tmp_path, now, rating=None):
     """GUEC1's page with an official forecast peaking at 33 ft at 06Z, the river at 30.2 ft and 450 cfs at
     02:45Z, and five HEFS members peaking at 100 to 500 cfs; `rating` is its archived rating curve."""
     official_peak(tmp_path, "GUEC1", 33.0, now_ft=30.2)
     if rating:
-        body = json.dumps({"data": [{"stage": s, "flow": f} for s, f in rating]}).encode()
-        (tmp_path / "nwps_rating" / "GUEC1").mkdir(parents=True, exist_ok=True)
-        (tmp_path / "nwps_rating" / "GUEC1" / "20261118T034000Z.gz").write_bytes(gzip.compress(body))
+        rating_file(tmp_path, "GUEC1", rating)
     hourly_hefs(tmp_path, "GUEC1", "20261118T034000Z", [f"2026-11-18 {now.hour + 1:02d}:00:00,0.1,0.2,0.3,0.4,0.5"])
     site.build(tmp_path, now)
     return json.loads((tmp_path / "site" / "points" / "GUEC1.json").read_text())
@@ -747,7 +797,7 @@ def test_the_board_sentence_counts_its_rows(tmp_path):
     assert (
         both["sentence"] == f"2 of {n} gauges are forecast to reach minor flood or higher, 2 more reach action stage."
     )
-    assert [r["cells"][4] for r in both["table"]["rows"]] == ["Major", "Minor", "Action", "Action"]
+    assert [r["cells"][5] for r in both["table"]["rows"]] == ["Major", "Minor", "Action", "Action"]
 
 
 def test_a_board_row_gives_the_peak_its_stage_and_hour(tmp_path):
@@ -760,6 +810,7 @@ def test_a_board_row_gives_the_peak_its_stage_and_hour(tmp_path):
         "30.5",
         "33.0",
         "Nov 18 06Z (Nov 17, 10 pm PST)",
+        "no rating curve",
         "Minor",
         "50% minor",
     ]
@@ -768,6 +819,7 @@ def test_a_board_row_gives_the_peak_its_stage_and_hour(tmp_path):
         "no reading",
         "30.0",
         "Nov 18 06Z (Nov 17, 10 pm PST), rising",
+        "no ensemble",
         "Action",
         "no ensemble",
     ]

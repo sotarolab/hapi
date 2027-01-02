@@ -46,12 +46,10 @@ export function PointChart({ point, log, view = 'flow', height = 300, since, pas
     // The newest issue is `official`, drawn dashed below, so it is not drawn twice.
     const older = revisions ? (point.official_history ?? []).filter((h) => h.issued !== point.official?.issued) : []
     const xs = new Set<number>()
-    if (!stage) {
-      point.obs.forEach(([d]) => xs.add(noon(d)))
-      point.hefs?.dates.forEach((d) => xs.add(when(d)))
-      Object.values(point.models).forEach((m) => m.dates.forEach((d) => xs.add(when(d))))
-      past.forEach((f) => f.times.forEach((t) => xs.add(when(t))))
-    }
+    if (!stage) point.obs.forEach(([d]) => xs.add(noon(d)))
+    point.hefs?.dates.forEach((d) => xs.add(when(d)))
+    Object.values(point.models).forEach((m) => m.dates.forEach((d) => xs.add(when(d))))
+    past.forEach((f) => f.times.forEach((t) => xs.add(when(t))))
     point.official?.times.forEach((t) => xs.add(hour(t)))
     older.forEach((h) => h.times.forEach((t) => xs.add(hour(t))))
     point.live?.times.forEach((t) => xs.add(hour(t)))
@@ -76,7 +74,7 @@ export function PointChart({ point, log, view = 'flow', height = 300, since, pas
       read(data.length - 1, label, colour, reach)
     }
     const edge: uPlot.Series = { stroke: 'transparent', width: 0, spanGaps: true, points: { show: false } }
-    const addFan = (label: string, colour: string, dates: string[], qs: number[][]) => {
+    const addFan = (label: string, colour: string, dates: string[], qs: (number | null)[][]) => {
       const arrs = qs.map(() => col())   // p05, p95, p25, p75, p50
       dates.forEach((d, k) => qs.forEach((q, j) => put(arrs[j], when(d), q[k])))
       const base = data.length
@@ -99,11 +97,6 @@ export function PointChart({ point, log, view = 'flow', height = 300, since, pas
       const obs = col()
       point.live?.times.forEach((t, k) => put(obs, hour(t), point.live!.stage_ft?.[k]))
       line('Observed stage', css('--obs'), obs)
-      if (point.official) {
-        const off = col()
-        point.official.times.forEach((t, k) => put(off, hour(t), point.official!.stage_ft[k]))
-        line('NWS official', css('--official'), off, dashed)
-      }
     } else {
       const obs = col()
       point.obs.forEach(([d, v]) => put(obs, noon(d), v))
@@ -115,17 +108,25 @@ export function PointChart({ point, log, view = 'flow', height = 300, since, pas
         const dots = point.kind === 'gauge' ? { points: { show: true, size: 4, stroke: css('--obs'), fill: css('--obs') } } : {}
         line('Observed, hourly', rgba(css('--obs'), 0.7), hourly, { width: 1, ...dots })
       }
-      const names = Object.keys(point.models)
-      past.forEach((f) => addFan(`${f.label ?? f.product}, ${pastLabel}`, css(f.product === 'HEFS' ? '--cool' : MODEL_VARS[Math.max(0, names.indexOf(f.product)) % MODEL_VARS.length]),
-        f.times, [f.q05, f.q95, f.q25, f.q75, f.q50]))
-      if (point.hefs) addFan('HEFS', css('--cool'), point.hefs.dates, [point.hefs.p05, point.hefs.p95, point.hefs.p25, point.hefs.p75, point.hefs.p50])
-      Object.entries(point.models).forEach(([name, m], i) =>
-        addFan(m.label ?? name, css(MODEL_VARS[i % MODEL_VARS.length]), m.dates, [m.q05, m.q95, m.q25, m.q75, m.q50]))
-      if (point.official) {
-        const off = col()
-        point.official.times.forEach((t, k) => put(off, hour(t), point.official!.flow_cfs[k]))
-        line('NWS official', css('--official'), off, dashed)
-      }
+    }
+    // The bands, in the view's unit: the stage view takes the feet site.py read off the rating curve (`ft`),
+    // and a band without them is not drawn there.
+    const names = Object.keys(point.models)
+    past.forEach((f) => {
+      const q = stage ? f.ft : f
+      if (q) addFan(`${f.label ?? f.product}, ${pastLabel}`, css(f.product === 'HEFS' ? '--cool' : MODEL_VARS[Math.max(0, names.indexOf(f.product)) % MODEL_VARS.length]),
+        f.times, [q.q05, q.q95, q.q25, q.q75, q.q50])
+    })
+    const hefs = stage ? point.hefs?.ft : point.hefs
+    if (point.hefs && hefs) addFan('HEFS', css('--cool'), point.hefs.dates, [hefs.p05, hefs.p95, hefs.p25, hefs.p75, hefs.p50])
+    Object.entries(point.models).forEach(([name, m], i) => {
+      const q = stage ? m.ft : m
+      if (q) addFan(m.label ?? name, css(MODEL_VARS[i % MODEL_VARS.length]), m.dates, [q.q05, q.q95, q.q25, q.q75, q.q50])
+    })
+    if (point.official) {
+      const off = col()
+      point.official.times.forEach((t, k) => put(off, hour(t), (stage ? point.official!.stage_ft : point.official!.flow_cfs)[k]))
+      line('NWS official', css('--official'), off, dashed)
     }
     entries.push(...revised)
     // The flood categories are stages: the flow view draws each at its flow on the rating curve, where it has one.
