@@ -136,8 +136,11 @@ def test_an_ensemble_peak_is_the_median_of_member_peaks(tmp_path):
     )
     model = tmp_path / "forecasts" / "flow_hourly" / LID
     model.mkdir(parents=True)
-    lines = [f"{hour(30 + k):%Y-%m-%dT%H:%MZ},{k},{400},{1100 if 30 + k == 59 else 500}" for k in range(1, 60)]
-    (model / f"{hour(30):%Y-%m-%dT%HZ}.csv").write_text("time,lead,q05,q50\n" + "\n".join(lines) + "\n")
+    mid = lambda k: 1100 if 30 + k == 59 else 500
+    lines = [f"{hour(30 + k):%Y-%m-%dT%H:%MZ},{k},300,400,{mid(k)},1200,1300" for k in range(1, 60)]
+    (model / f"{hour(30):%Y-%m-%dT%HZ}.csv").write_text("time,lead,q05,q25,q50,q75,q95\n" + "\n".join(lines) + "\n")
+    (model / f"{hour(31):%Y-%m-%dT%HZ}.csv").write_text(f"time,lead,q50\n{hour(32):%Y-%m-%dT%H:%MZ},1,9999\n")
+    assert len(score_gauges.model_issues(tmp_path, LID)["flow_hourly"]) == 1  # a file without the five is left out
     found = peaks(tmp_path)
     h = found[("hefs", 24)]
     assert (h["fcst_cfs"], h["fcst_ft"], h["fcst_time"]) == (1300, 13.0, hour(60))  # the middle peak, the middle hour
@@ -153,3 +156,81 @@ def test_an_ensemble_peak_is_the_median_of_member_peaks(tmp_path):
         "13", "1300", "2026-12-03T12:00Z", "1000", "1600", "10", "16", "1", "1", "0", "Minor",
     ]  # fmt: skip
     assert written[("flow_hourly", "24")]["inside"] == "" and written[("flow_hourly", "24")]["low_ft"] == ""
+
+
+def hefs(folder: Path, known: int, members: dict[int, tuple]):
+    """An hourly HEFS file archived `known` hours after T0: the members, in kcfs, at each hour of `members`."""
+    rows = [f"{hour(h):%Y-%m-%d %H:%M:%S}," + ",".join(map(str, m)) for h, m in members.items()]
+    (folder / "hefs_hourly" / LID).mkdir(parents=True, exist_ok=True)
+    (folder / "hefs_hourly" / LID / f"{hour(known):%Y%m%dT%H%M%SZ}.gz").write_bytes(
+        gzip.compress(("GMT\n,QINE\n" + "\n".join(rows)).encode())
+    )
+
+
+def scored(folder: Path, day: int = 3) -> dict[tuple[str, int, int], dict]:
+    """The hourly rows of 2026-12-`day`, by (product, hours after T0, lead)."""
+    keep = lambda known: True
+    issues = {
+        "hefs": score_gauges.hefs_issues(folder, LID, keep),
+        "official": score_gauges.official_issues(folder, LID),
+    }
+    rows = score_gauges.hourly_scores(
+        score_gauges.observed_hourly(folder, LID), issues, LID, T0.date().replace(day=day)
+    )
+    return {(r["product"], round((r["time"] - T0) / timedelta(hours=1)), r["lead_h"]): r for r in rows}
+
+
+def test_a_point_forecast_scores_its_absolute_error(tmp_path):
+    river(tmp_path, {48: 8.0})  # 800 cfs at 2026-12-03 00Z, 500 cfs at every other hour
+    official(tmp_path, 20, {h: 11.0 if h == 48 else 6.0 for h in range(21, 61)})  # 1,100 cfs for that hour
+    found = scored(tmp_path)
+    for lead in (1, 6, 24):  # known 28 hours before: the forecast in force at each of them
+        r = found[("official", 48, lead)]
+        assert (r["qs"], r["persistence"], r["obs_cfs"], r["known"]) == (300, 300, 800, hour(20))
+        assert "in90" not in r and "bin" not in r  # one value: no band, no quantile to count
+    assert ("official", 48, 72) not in found  # none was known three days before
+    assert found[("official", 54, 6)]["qs"] == 100 and found[("official", 54, 6)]["persistence"] == 300  # 800 to 500
+
+
+def test_the_bin_counts_quantiles_below(tmp_path):
+    river(tmp_path, {48: 3.5, 54: 6.0})  # 350 and 600 cfs
+    hefs(tmp_path, 20, {h: (0.1, 0.2, 0.3, 0.4, 0.5) for h in range(21, 61)})  # quantiles 100 to 500 cfs
+    found = scored(tmp_path)
+    inside, above = found[("hefs", 48, 24)], found[("hefs", 54, 24)]
+    assert (round(inside["qs"], 6), inside["in90"], inside["bin"]) == (38, 1, 3)  # 2 * (12.5+37.5+25+12.5+7.5) / 5
+    assert (above["in90"], above["bin"]) == (0, 5)  # above every quantile
+    assert above["qs"] == score_gauges.quantile_score([100, 200, 300, 400, 500], 600)
+
+
+def test_rows_pair_products_on_gauge_hour_and_lead(tmp_path):
+    river(tmp_path, {48: 8.0}, last=50)  # the record stops at hour 50
+    official(tmp_path, -80, {h: 7.0 for h in range(-79, 61)})
+    official(tmp_path, 20, {h: 9.0 for h in range(21, 61)})
+    official(tmp_path, 45, {h: 8.5 for h in range(46, 61)})
+    hefs(tmp_path, 20, {h: (0.8, 0.8, 0.8) for h in range(21, 61)})
+    found = scored(tmp_path)
+    assert found[("official", 48, 1)]["known"] == hour(45) and found[("official", 48, 1)]["qs"] == 50
+    assert found[("official", 48, 6)]["known"] == hour(20) and found[("official", 48, 24)]["qs"] == 100
+    assert {lead for product, h, lead in found if h == 48 and product == "hefs"} == {1, 6, 24}  # the same hours
+    # 72 hours before hour 48 the river has no reading: no persistence, so no row, whatever was forecast
+    assert not any(lead == 72 for _, _, lead in found)
+    assert not any(h > 50 for _, h, _ in found)  # no observation, no row
+
+
+def test_a_finished_day_is_not_rewritten(tmp_path):
+    river(tmp_path, {48: 8.0})
+    official(tmp_path, 20, {h: 9.0 for h in range(21, 121)})
+    now = hour(120)  # 2026-12-06 00Z
+    written = score_gauges.write_hourly(tmp_path, now)
+    d = tmp_path / "scores" / "flow_hourly"
+    assert written > 0 and sorted(p.stem for p in d.glob("*.csv")) == [f"2026-12-0{k}" for k in range(1, 7)]
+    first = (d / "2026-12-03.csv").read_text().splitlines()
+    assert first[0] == ",".join(score_gauges.LEDGER)
+    assert f"{LID},2026-12-03T00:00Z,24,official,2026-12-01T20:00Z,800,100,,,300" in first
+    (d / "2026-12-02.csv").write_text("kept")  # older than three days and on file: final
+    (d / "2026-12-05.csv").write_text("stale")  # one of the last three days: written again
+    (d / "2026-12-01.csv").unlink()  # a missing day is written
+    score_gauges.write_hourly(tmp_path, now)
+    assert (d / "2026-12-02.csv").read_text() == "kept"
+    assert (d / "2026-12-05.csv").read_text().startswith("lid,time,") and (d / "2026-12-01.csv").exists()
+    assert score_gauges.write_hourly(tmp_path / "empty", now) == 0  # no forecast archived: nothing to score

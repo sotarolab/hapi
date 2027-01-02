@@ -105,7 +105,7 @@ export interface Index {
   /** Where flooding is nearest: a sentence over every gauge and a table of those near flooding, null while none is. */
   board?: { label: string; sentence: string; table: WordedTable | null }
   /** `versus` and `headline` are absent in files built before site.py wrote them. */
-  scores: { by_lead: Cell[]; by_point: Cell[]; versus?: Versus[]; headline?: string; labels?: Record<string, string>; peaks?: WordedTable | null }
+  scores: { by_lead: Cell[]; by_point: Cell[]; versus?: Versus[]; headline?: string; labels?: Record<string, string>; peaks?: WordedTable | null; gauges?: Versus[] }
 }
 
 async function getJson<T>(path: string, signal: AbortSignal): Promise<T> {
