@@ -96,6 +96,16 @@ def read_hefs(path: Path) -> dict[date, list[float]]:
     return rows
 
 
+def read_hefs_hourly(p: Path) -> tuple[datetime, list[tuple[datetime, list[float | None]]]]:
+    """(when hapi archived the file, [(hour, its members in cfs)]). A member CNRFC wrote as -999 is None."""
+    rows = []
+    for line in gzip.decompress(p.read_bytes()).decode().splitlines()[2:]:  # 2 header rows
+        f = line.split(",")
+        t = datetime.strptime(f[0], "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
+        rows.append((t, [float(x) * 1000 if x and float(x) != -999 else None for x in f[1:]]))  # kcfs -> cfs
+    return datetime.strptime(p.stem, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC), rows
+
+
 def read_quantiles(path: Path) -> tuple[dict[date, list[float]], tuple[int, int] | None, list[int] | None]:
     """{day: quantile values in cfs} from a model forecast CSV (date, lead, q05, q25, ...), where its q05
     and q95 columns sit among the quantiles (the edges of its 90% band), and where the five quantiles of LEVELS

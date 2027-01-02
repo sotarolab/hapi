@@ -74,6 +74,8 @@ export interface PointData extends Point {
   chart_note?: string
   /** Gauges only; absent in files built before site.py wrote it. */
   past?: Past | null
+  /** Gauges only: its finished floods, each forecast's peak beside the observed one (site.py, floods_table). */
+  floods?: WordedTable | null
 }
 export interface Cell {
   product: string
@@ -103,7 +105,7 @@ export interface Index {
   /** Where flooding is nearest: a sentence over every gauge and a table of those near flooding, null while none is. */
   board?: { label: string; sentence: string; table: WordedTable | null }
   /** `versus` and `headline` are absent in files built before site.py wrote them. */
-  scores: { by_lead: Cell[]; by_point: Cell[]; versus?: Versus[]; headline?: string; labels?: Record<string, string> }
+  scores: { by_lead: Cell[]; by_point: Cell[]; versus?: Versus[]; headline?: string; labels?: Record<string, string>; peaks?: WordedTable | null }
 }
 
 async function getJson<T>(path: string, signal: AbortSignal): Promise<T> {

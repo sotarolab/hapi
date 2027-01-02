@@ -167,6 +167,7 @@ function PointDetail({ point, stage: wantStage, onStage }: { point: PointData; s
         </div>
         <PointChart key={opened} point={point} log={log} view={stage ? 'stage' : 'flow'} since={since} pastLead={lead} revisions={revisions} />
         {point.chart_note && <p className="note">{point.chart_note}</p>}
+        {point.floods && <div><div className="panel-t"><span className="eyebrow">{point.floods.label}</span></div><Worded table={point.floods} onPick={() => {}} /><p className="note">{point.floods.note}</p></div>}
         {shown.map((c) => (
           <div key={c.id}>
             <div className="panel-t"><span className="eyebrow">{c.label}, {c.unit}</span><WeatherLegend chart={c} /></div>

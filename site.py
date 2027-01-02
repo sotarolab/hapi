@@ -7,7 +7,6 @@ Run: python site.py [out_dir]   (default: data/)
 
 from __future__ import annotations
 
-import bisect
 import csv
 import gzip
 import json
@@ -21,12 +20,15 @@ from ar_scale import IVT_AR_THRESHOLD, classify_ar
 from basins import BASINS
 from contract import check_forecast, read_manifest
 from ivt_field import load as load_ivt
-from live import CATEGORIES
+from live import CATEGORIES, rating_latest, rating_stage
 from points import GAUGES, RESERVOIRS
-from score import LEADS, NOISY, SCORED, percentiles, read_hefs, read_obs
+from score import LEADS, NOISY, SCORED, percentiles, read_hefs, read_hefs_hourly, read_obs
+from score_gauges import known_before
 
 MIN_PAIRS = 20  # a scorecard cell with fewer forecast-days is shown but flagged thin
 MIN_ISSUE_DAYS = 20  # a row of HEFS against a model with fewer issue days is shown but flagged thin
+MIN_FLOODS = 10  # a row of the Lab's flood-peak table with fewer floods is shown but flagged thin
+FLOOD_LEADS = (72, 24)  # hours before the observed peak that a gauge's own table of floods gives
 # A model with no issue for this long has left the Lab: 14 days is the longest lead, so by then every forecast
 # it made has been scored. Its rows stay in the ledger. A missed day or two does not take a model off.
 RETIRED_DAYS = 14
@@ -162,25 +164,6 @@ def hefs_hourly_latest(out: Path, lid: str, now: datetime) -> dict | None:
 def flow_text(cfs: float) -> str:
     """A flow as a tile writes it: whole under 10,000 cfs, in thousands above ("6,050", "19.7K", "123K")."""
     return f"{cfs:,.0f}" if cfs < 10_000 else f"{cfs / 1000:.{0 if cfs >= 100_000 else 1}f}K"
-
-
-def rating_stage(rating: list, flow: float) -> float | None:
-    """Stage at a flow by linear interpolation in a gauge's rating curve, the inverse of live.rating_flow; None
-    outside the curve. `rating` is pairs of stage and flow in rising order of flow (rating_latest). The place
-    is found by bisection: a page turns thousands of flows into stages on curves of up to 6,000 points."""
-    i = bisect.bisect_left(rating, flow, key=lambda p: p[1])
-    if i == len(rating) or (i == 0 and rating[0][1] != flow):
-        return None
-    (s0, f0), (s1, f1) = rating[max(i - 1, 0)], rating[i]
-    return s1 if f1 == flow else s0 + (s1 - s0) * (flow - f0) / (f1 - f0)
-
-
-def rating_latest(out: Path, lid: str) -> list[tuple[float, float]]:
-    """A gauge's newest archived NWS rating curve (live.py) as pairs of stage (ft) and flow (cfs), in rising
-    order of flow; empty with none."""
-    p = newest(out / "nwps_rating" / lid, ".gz")
-    rows = [] if p is None else json.loads(gzip.decompress(p.read_bytes()))["data"]
-    return sorted(((r["stage"], r["flow"]) for r in rows), key=lambda pair: pair[1])
 
 
 def with_feet(fan: dict | None, rating: list, keys: list[str]) -> dict | None:
@@ -513,16 +496,6 @@ def models_latest(out: Path, lid: str, now: datetime) -> dict:
     return models
 
 
-def read_hefs_hourly(p: Path) -> tuple[datetime, list[tuple[datetime, list[float | None]]]]:
-    """(when hapi archived the file, [(hour, its members in cfs)]). A member CNRFC wrote as -999 is None."""
-    rows = []
-    for line in gzip.decompress(p.read_bytes()).decode().splitlines()[2:]:  # 2 header rows
-        f = line.split(",")
-        t = datetime.strptime(f[0], "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
-        rows.append((t, [float(x) * 1000 if x and float(x) != -999 else None for x in f[1:]]))  # kcfs -> cfs
-    return datetime.strptime(p.stem, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC), rows
-
-
 def member_peaks(out: Path, lid: str, now: datetime) -> tuple[datetime, datetime, list[float]] | None:
     """(when the newest hourly HEFS file of a gauge was archived, the last hour counted, each member's peak in
     cfs) over the FLOOD_DAYS days after `now`. None with no file or no hour ahead."""
@@ -640,22 +613,15 @@ def past_forecasts(out: Path, lid: str, now: datetime) -> dict | None:
     hours before the hour. HEFS counts from the time hapi archived it, which is when it was known to be out;
     a model from its issue hour. None when no product has a past hour."""
     start = now - timedelta(hours=TRACE_HOURS)
-    fans: dict[str, dict[int, dict[datetime, list[float]]]] = {}
-
-    def keep(product: str, known: datetime, rows: list[tuple[datetime, list[float]]]):
-        for lead, _ in TRACE_LEADS:
-            for t, qs in rows:
-                if start <= t <= now and t - known >= timedelta(hours=lead):
-                    fans.setdefault(product, {}).setdefault(lead, {})[t] = qs  # files come oldest first: newest wins
-
+    issues: dict[str, list[tuple[datetime, dict[datetime, list]]]] = {}  # per product, oldest first
     for p in sorted((out / "hefs_hourly" / lid).glob("*.gz")) if (out / "hefs_hourly" / lid).is_dir() else []:
         known, hours = read_hefs_hourly(p)
-        rows = []
+        rows = {}
         for t, values in hours:
             members = [v for v in values if v is not None]
-            if members and start <= t <= now and t - known >= timedelta(hours=TRACE_LEADS[0][0]):
-                rows.append((t, percentiles(members)))
-        keep("HEFS", known, rows)
+            if members and start <= t <= now:
+                rows[t] = percentiles(members)
+        issues.setdefault("HEFS", []).append((known, rows))
     for d in sorted((out / "forecasts").glob("*")) if (out / "forecasts").is_dir() else []:
         files = sorted((d / lid).glob("*T*Z.csv")) if (d / lid).is_dir() else []  # hourly products only
         if not files or stale(files[-1], now):  # a product no longer issued is not drawn, past or future
@@ -664,14 +630,19 @@ def past_forecasts(out: Path, lid: str, now: datetime) -> dict | None:
             if check_forecast(p):
                 continue
             with p.open() as f:
-                rows = [
-                    (
-                        datetime.strptime(r["time"], "%Y-%m-%dT%H:%MZ").replace(tzinfo=UTC),
-                        [float(r[q]) for q in QUANTILES],
-                    )
+                rows = {
+                    t: [float(r[q]) for q in QUANTILES]
                     for r in csv.DictReader(f)
-                ]
-            keep(d.name, issued_at(p), rows)
+                    if start <= (t := datetime.strptime(r["time"], "%Y-%m-%dT%H:%MZ").replace(tzinfo=UTC)) <= now
+                }
+            issues.setdefault(d.name, []).append((issued_at(p), rows))
+    fans: dict[str, dict[int, dict[datetime, list[float]]]] = {}
+    for product, series in issues.items():
+        for lead, _ in TRACE_LEADS:
+            for t in sorted({t for _, rows in series for t in rows}):
+                found = known_before(series, t, lead)
+                if found:
+                    fans.setdefault(product, {}).setdefault(lead, {})[t] = found[1][t]
     if not fans:
         return None
     return {
@@ -1002,6 +973,130 @@ def live_latest(out: Path, lid: str) -> dict | None:
     return json.loads(p.read_text()) if p.exists() else None
 
 
+def peak_rows(out: Path) -> list[dict]:
+    """The ledger of flood peaks (score_gauges.py): one row per finished flood, product and lead."""
+    path = out / "scores" / "flood_peaks.csv"
+    if not path.exists():
+        return []
+    with path.open() as f:
+        return list(csv.DictReader(f))
+
+
+def product_label(product: str) -> str:
+    return {"hefs": "HEFS", "official": "NWS official"}.get(product) or model_label(product)
+
+
+def peak_cell(r: dict | None) -> str:
+    """A forecast of a flood peak beside what happened: "23.7 ft (-0.8), 1 h early". The figure in brackets is
+    the forecast less the observed peak in feet; a flow past the rating curve's ends stays in cfs."""
+    if r is None:
+        return "–"
+    hours = float(r["error_h"])
+    timing = "on the hour" if hours == 0 else f"{abs(hours):g} h {'late' if hours > 0 else 'early'}"
+    size = (
+        f"{float(r['fcst_ft']):.1f} ft ({float(r['error_ft']):+.1f})"
+        if r["fcst_ft"]
+        else f"{flow_text(float(r['fcst_cfs']))} cfs"
+    )
+    return f"{size}, {timing}"
+
+
+def floods_table(rows: list[dict], lid: str) -> dict | None:
+    """A gauge's finished floods, newest first, each forecast's peak at FLOOD_LEADS beside the observed one.
+    None for a gauge with no flood in the ledger."""
+    mine = [r for r in rows if r["lid"] == lid]
+    if not mine:
+        return None
+    lines = []
+    for peak_time in sorted({r["peak_time"] for r in mine}, reverse=True):
+        flood = [r for r in mine if r["peak_time"] == peak_time]
+        t = datetime.strptime(peak_time, "%Y-%m-%dT%H:%MZ").replace(tzinfo=UTC)
+        category = f", {flood[0]['category'].lower()}" if flood[0]["category"] else ""
+        observed = f"{float(flood[0]['obs_ft']):.1f} ft{category}, {both_times(t)}"
+        for product in dict.fromkeys(r["product"] for r in flood):  # the ledger's order: official, HEFS, models
+            at = {int(r["lead_h"]): r for r in flood if r["product"] == product}
+            lines.append(
+                {
+                    "cells": [
+                        f"{product_label(product)}, flood of {t:%b} {t.day}",
+                        observed,
+                        *(peak_cell(at.get(lead)) for lead in FLOOD_LEADS),
+                    ],
+                    "thin": False,
+                    "lid": None,
+                }
+            )
+    return {
+        "label": "Floods at this gauge",
+        "note": (
+            "A flood is a rise to the gauge's lowest flood stage or above, listed once the river has been below "
+            "it for 24 hours. The observed peak is the highest hourly stage, each hour the median of the NWS "
+            "readings in it. A forecast's peak is its highest hour within 24 hours of the observed peak, from "
+            "the newest forecast known at least that long before it; the figure in brackets is the forecast "
+            "less the observed peak, in feet. HEFS gives the median of its members' peaks, a model the peak of "
+            "its median line, both flows read as a stage on the gauge's rating curve. – means no forecast of "
+            "that hour was archived in time."
+        ),
+        "columns": ["Forecast", "Observed peak", *(f"{lead} h ahead" for lead in FLOOD_LEADS)],
+        "rows": lines,
+    }
+
+
+def peaks_table(rows: list[dict]) -> dict | None:
+    """The Lab's table of flood peaks: per product and lead, over every finished flood at every gauge, the mean
+    absolute error of the forecast peak in feet, the mean error of its hour, and how many HEFS ranges held the
+    observed peak. A row with fewer than MIN_FLOODS floods is thin. None with no flood in the ledger."""
+    if not rows:
+        return None
+    groups = defaultdict(list)
+    for r in rows:
+        groups[(r["product"], int(r["lead_h"]))].append(r)
+    mean = lambda values: sum(values) / len(values)
+    lines = []
+    for product in sorted({r["product"] for r in rows}, key=lambda p: (p not in ("official", "hefs"), p == "hefs", p)):
+        for lead in sorted({lead for p, lead in groups if p == product}, reverse=True):
+            g = groups[(product, lead)]
+            feet = [abs(float(r["error_ft"])) for r in g if r["error_ft"]]
+            held = [int(r["inside"]) for r in g if r["inside"]]
+            lines.append(
+                {
+                    "cells": [
+                        f"{product_label(product)}, {lead} h ahead",
+                        str(len(g)),
+                        str(len({r["lid"] for r in g})),
+                        f"{mean(feet):.1f}" if feet else "–",
+                        f"{mean([float(r['error_h']) for r in g]):+.1f}",
+                        f"{sum(held)} of {len(held)}" if held else "–",
+                    ],
+                    "thin": len(g) < MIN_FLOODS,
+                    "lid": None,
+                }
+            )
+    floods = {(r["lid"], r["peak_time"]) for r in rows}
+    return {
+        "label": "Flood peaks, forecast against observed",
+        "note": (
+            f"{len(floods)} finished floods at {len({lid for lid, _ in floods})} gauges so far. A flood is a rise "
+            "to a gauge's lowest flood stage or above, counted once the river has been below it for 24 hours. "
+            "Each row takes the newest forecast known at least that long before the observed peak and its "
+            "highest hour within 24 hours of that peak. The error in feet is the mean distance between the two "
+            "peaks; the error in hours is the mean of forecast hour less observed hour, so + is late. HEFS "
+            "gives the median of its members' peaks, and the last column counts the floods whose observed peak "
+            "fell inside the 5 to 95% range of those peaks. A model gives the peak of its median line. A row "
+            f"with fewer than {MIN_FLOODS} floods is faint: too few to rank the forecasts."
+        ),
+        "columns": [
+            "Forecast and lead",
+            "Floods",
+            "Gauges",
+            "Mean abs error, ft",
+            "Mean error, h",
+            "HEFS range held the peak",
+        ],
+        "rows": lines,
+    }
+
+
 def paired(pairs: list[tuple[dict, dict]]) -> dict:
     """The numbers of one row of HEFS against a model, over (HEFS row, model row) pairs of the same forecast-days:
     issue days, forecast-days, and for the two in that order the mean quantile score, the skill against
@@ -1163,6 +1258,7 @@ def build(out: Path, now: datetime) -> dict:
     # per gauge: (the highest flood category the official stage forecast still reaches, its chance of flood)
     nearness = {}
     gauges = []  # what board() reads, per gauge
+    flood_rows = peak_rows(out)
     for lid, (name, lat, lon) in RESERVOIRS.items():
         files = list((out / "hefs_daily" / lid).glob("*.gz")) if (out / "hefs_daily" / lid).is_dir() else []
         archive_days |= {p.stem[:8] for p in files}
@@ -1259,6 +1355,7 @@ def build(out: Path, now: datetime) -> dict:
                     "official_history": history,
                     "chart_note": chart_note(past is not None, bool(alerts), len(history), bool(rating)),
                     "past": past,
+                    "floods": floods_table(flood_rows, lid),
                 }
             )
         )
@@ -1274,7 +1371,7 @@ def build(out: Path, now: datetime) -> dict:
         "featured": featured if featured and nearness[featured] > (0, 0) else None,
         "legend": {"items": STATUSES, "note": LEGEND_NOTE},
         "board": board(gauges),
-        "scores": scorecards(out, now),
+        "scores": {**scorecards(out, now), "peaks": peaks_table(flood_rows)},
     }
     (site / "index.json").write_text(json.dumps(index))
     field = ivt_page(out, now)

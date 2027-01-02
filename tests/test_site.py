@@ -1,3 +1,4 @@
+import csv
 import gzip
 import importlib.util
 import json
@@ -8,6 +9,7 @@ from test_score import (
     test_score_one_forecast_day as make_fixture,  # builds obs, a HEFS file and a model forecast in tmp_path
 )
 
+import score_gauges
 from live import rating_flow
 
 spec = importlib.util.spec_from_file_location("site_builder", Path(__file__).parent.parent / "site.py")
@@ -105,6 +107,83 @@ def test_past_forecasts_are_the_newest_made_at_least_the_lead_before(tmp_path):
     h = fans[("HEFS", 1)]  # archived at 03:40, so its first hour a lead of 1 h reaches is 05Z; nothing after now
     assert h["times"] == ["2026-11-18T05:00Z", "2026-11-18T06:00Z", "2026-11-18T07:00Z"] and h["q50"] == [1000] * 3
     assert site.past_forecasts(tmp_path, "HOPC1", datetime(2026, 11, 18, 7, tzinfo=UTC)) is None
+
+
+def test_past_forecasts_uses_the_shared_rule(tmp_path):
+    d = tmp_path / "forecasts" / "flow_hourly" / "GUEC1"
+    d.mkdir(parents=True)
+    head = "time,lead,q05,q25,q50,q75,q95\n"
+    row = lambda t, lead, v: f"2026-11-18T{t:02d}:00Z,{lead},{v},{v},{v},{v},{v}\n"
+    (d / "2026-11-18T04Z.csv").write_text(head + "".join(row(4 + k, k, 100 + k) for k in range(1, 6)))  # to 09Z
+    (d / "2026-11-18T05Z.csv").write_text(head + "".join(row(5 + k, k, 200 + k) for k in range(1, 3)))  # to 07Z
+    past = site.past_forecasts(tmp_path, "GUEC1", datetime(2026, 11, 18, 9, tzinfo=UTC))
+    one = next(f for f in past["fans"] if f["lead"] == 1)
+    # at 08Z and 09Z the newer issue has stopped, so the older one is still the newest that speaks of the hour
+    assert dict(zip(one["times"], one["q50"])) == {
+        "2026-11-18T05:00Z": 101,
+        "2026-11-18T06:00Z": 201,
+        "2026-11-18T07:00Z": 202,
+        "2026-11-18T08:00Z": 104,
+        "2026-11-18T09:00Z": 105,
+    }
+    issues = score_gauges.model_issues(tmp_path, "GUEC1")["flow_hourly"]  # the scores pick the same forecast
+    for t, q50 in zip(one["times"], one["q50"]):
+        when = datetime.strptime(t, "%Y-%m-%dT%H:%MZ").replace(tzinfo=UTC)
+        found = score_gauges.known_before(issues, when, 1)
+        assert found is not None and found[1][when] == [q50]
+    assert score_gauges.known_before(issues, datetime(2026, 11, 18, 5, tzinfo=UTC), 6) is None
+
+
+def flood_ledger(folder: Path, rows: list[dict]):
+    """scores/flood_peaks.csv, as score_gauges.py writes it, from the columns each row names."""
+    (folder / "scores").mkdir(exist_ok=True)
+    with (folder / "scores" / "flood_peaks.csv").open("w", newline="") as f:
+        w = csv.DictWriter(f, score_gauges.COLUMNS, restval="")
+        w.writeheader()
+        w.writerows(rows)
+
+
+def test_a_gauge_lists_its_floods(tmp_path):
+    flood = {"lid": "NVRC1", "peak_time": "2026-12-30T10:00Z", "obs_ft": "24.43", "category": "Minor"}
+    at = lambda product, lead, **more: {**flood, "product": product, "lead_h": lead, **more}
+    flood_ledger(
+        tmp_path,
+        [
+            at("official", 24, fcst_ft="23.6", error_ft="-0.8", error_h="4"),
+            at("official", 72, fcst_ft="19.9", error_ft="-4.5", error_h="5"),
+            at("hefs", 24, fcst_cfs="12000", error_h="0", inside="1"),  # past the rating curve: no stage
+            at("quantile_flow_hourly_v2_s0", 24, fcst_ft="25.1", error_ft="0.7", error_h="-2"),
+        ],
+    )
+    index = site.build(tmp_path, datetime(2027, 1, 2, tzinfo=UTC))
+    page = lambda lid: json.loads((tmp_path / "site" / "points" / f"{lid}.json").read_text())
+    floods = page("NVRC1")["floods"]
+    observed = "24.4 ft, minor, Dec 30 10Z (2 am PST)"
+    assert floods["label"] == "Floods at this gauge" and "median of its members' peaks" in floods["note"]
+    assert floods["columns"] == ["Forecast", "Observed peak", "72 h ahead", "24 h ahead"]
+    assert [r["cells"] for r in floods["rows"]] == [
+        ["NWS official, flood of Dec 30", observed, "19.9 ft (-4.5), 5 h late", "23.6 ft (-0.8), 4 h late"],
+        ["HEFS, flood of Dec 30", observed, "–", "12.0K cfs, on the hour"],
+        ["caudal hourly flow v2, flood of Dec 30", observed, "–", "25.1 ft (+0.7), 2 h early"],
+    ]
+    assert page("GUEC1")["floods"] is None  # no flood of its own in the ledger
+    lab = index["scores"]["peaks"]
+    assert lab["note"].startswith("1 finished floods at 1 gauges so far.") and all(r["thin"] for r in lab["rows"])
+    assert [r["cells"] for r in lab["rows"]] == [
+        ["NWS official, 72 h ahead", "1", "1", "4.5", "+5.0", "–"],
+        ["NWS official, 24 h ahead", "1", "1", "0.8", "+4.0", "–"],
+        ["HEFS, 24 h ahead", "1", "1", "–", "+0.0", "1 of 1"],
+        ["caudal hourly flow v2, 24 h ahead", "1", "1", "0.7", "-2.0", "–"],
+    ]
+    ten = [
+        at("official", 24, peak_time=f"2026-12-{d}T10:00Z", fcst_ft="23", error_ft="-1.4", error_h="1")
+        for d in range(10, 20)
+    ]
+    flood_ledger(tmp_path, ten)
+    (row,) = site.peaks_table(site.peak_rows(tmp_path))["rows"]
+    assert row["cells"] == ["NWS official, 24 h ahead", "10", "1", "1.4", "+1.0", "–"] and not row["thin"]
+    (tmp_path / "scores" / "flood_peaks.csv").unlink()
+    assert site.build(tmp_path, datetime(2027, 1, 2, tzinfo=UTC))["scores"]["peaks"] is None
 
 
 def test_a_model_that_stopped_issuing_is_not_drawn(tmp_path):

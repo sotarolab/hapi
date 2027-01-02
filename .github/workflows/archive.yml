@@ -40,6 +40,11 @@ jobs:
       - run: python live.py data-branch/data
         timeout-minutes: 4
         continue-on-error: true  # one point CDEC or the NWS did not answer for loses that point's hour, nothing else
+      # The gauges are scored once live.py has this hour's observations. A fault here is ours and ends the run
+      # red; the page and the commit below still run.
+      - run: python score_gauges.py data-branch/data
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
       # The page data and the commit do not wait on the steps above: what was archived this hour is kept even
       # when a later script fails, and the run still ends red.
       - run: python site.py data-branch/data

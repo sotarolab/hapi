@@ -72,6 +72,7 @@ sequenceDiagram
   participant F as ivt_field.py
   participant S as score.py
   participant L as live.py
+  participant G as score_gauges.py
   participant B as site.py
   participant D as data branch
   A->>D: hefs_daily/, hefs_hourly/, nwps_forecast/, nwm_short_range/, nwm_medium_range/ (new issues only)
@@ -79,6 +80,7 @@ sequenceDiagram
   F->>D: ivt_gfs/, synoptic_gfs/ (a forecast cycle only when NOAA has posted a new one)
   S->>D: cdec_inflow/ refreshed, scores/inflow_daily.csv rewritten
   L->>D: live/(point).json rewritten (hourly flow, flood categories), gauge_obs/ appended, nwps_rating/ (a curve only when it changed)
+  G->>D: scores/flood_peaks.csv rewritten (after live.py, so it has the hour's readings)
   B->>D: site/index.json, site/points/(point).json, site/ivt.json rewritten
   Note over A,D: one commit per run; a run that changes nothing commits nothing
 ```
@@ -109,6 +111,10 @@ flowchart TB
   weather --> site
   ivt --> site
   score --> site
+  live --> gauges["score_gauges.py"]
+  archive --> gauges
+  CAUDAL --> gauges
+  gauges --> site
   live --> site
   site --> page["app/: Forecast, Satellite and Lab tabs"]
 ```
@@ -126,7 +132,7 @@ flowchart TB
 | `forecasts/<model>/<point>/` | caudal | Model quantile forecasts, one file per issue. 21 files of the 2026-11-18 issue were written twice that day, before their first forecast day; `provenance.py` lists them and fails on any other |
 | `forcing/` | caudal | The daily forcing each issue used, extended run by run |
 | `models/` | caudal | The checkpoint each model product loads when it issues |
-| `scores/` | `score.py` | One row per scored forecast day, product, point and lead |
+| `scores/` | `score.py`, `score_gauges.py` | `inflow_daily.csv`: one row per scored forecast day, product, point and lead. `flood_peaks.csv`: one row per finished flood at a gauge, product and lead |
 | `live/` | `live.py` | The week's hourly flow per point and each gauge's flood categories in cfs |
 | `gauge_obs/` | `live.py` | The gauges' observed flow and stage for good, one file per gauge and day; each value as first seen and every revision |
 | `reservoir_ops/` | `live.py` | The week's hourly outflow and storage and the newest top of conservation per reservoir, from CDEC sensors 23, 15 and 94; rewritten every run, CDEC keeps the history |
@@ -160,6 +166,7 @@ pane, for instance, draws whatever tiles and series `site.py` wrote, with their 
 | `ar_scale.py` | The atmospheric river scale of Ralph et al. (2019) on hourly IVT |
 | `contract.py` | The rules a model forecast file and its manifest meet, and their check |
 | `score.py` | Observations, fair CRPS, one quantile score for every product, 90% coverage, persistence and climatology baselines, leads 1 to 14 |
+| `score_gauges.py` | The gauges' observed record as hourly medians, the finished floods in it, and each forecast's peak beside the observed one at 6, 24, 72 and 120 hours ahead |
 | `retro.py` | Past HEFS issues from CNRFC's dated archive into a hindcast folder that `score.py` scores unchanged |
 | `live.py` | Hourly flow and flood categories, read off the NWS rating curve; the curve itself, archived when it changes |
 | `site.py` | Everything the page shows, as data: the fans, the tiles, a gauge's chance of flood, each point's colour on the map and the legend, the board of gauges nearest to flooding, a gauge's earlier official forecasts (the newest 12 issues of the last 7 days), the gauge the page opens on, the scorecards and HEFS against each model |
@@ -240,9 +247,15 @@ it predicts; a hindcast has no such proof. The hindcast folder is ignored by git
   dimmed, and that is the only guard.
 - **A model that stopped leaves the Lab.** A model with no issue in 14 days, the longest lead, is left out
   of the scorecards, the comparison and the headline. Its forecasts and its rows in the ledger stay.
-- **Only daily reservoir inflow is scored.** At the flood gauges the hourly HEFS, the NWS official forecast
-  and the hourly model are archived and drawn, the National Water Model is archived only, and none of them
-  has a score yet.
+- **At the gauges only flood peaks are scored.** The hourly HEFS, the NWS official forecast and the hourly
+  model have no score hour by hour yet (issue #13), and the National Water Model is archived only.
+- **A flood peak error in feet carries the rating curve.** HEFS and the model forecast flow, read as a stage on
+  the gauge's NWS rating curve, so their error in feet includes the curve's; the official forecast is issued in
+  feet. The curve used is the one archived by the peak hour, and the oldest archived (2027-01-02) for a flood
+  before that. The observed peak is the highest hourly median of the readings, which sits a little under the
+  highest single reading on a fast river. An hour with one reading keeps it, bad or not. A model's peak is the
+  peak of its median line, not the median of its possible peaks, so it has no range. A forecast is counted from
+  the time hapi archived it (HEFS, official) or from its issue hour (a model).
 - **The chance of flood is a count of HEFS members, not a calibrated probability.** It is the share of the
   newest hourly HEFS file's members that reach a category's flow in the five days after the page was built,
   about the span of the NWS official forecast; the file itself runs thirty days and a new one comes once or
@@ -251,8 +264,8 @@ it predicts; a hindcast has no such proof. The hindcast folder is ignored by git
 
 ## Not built yet
 
-- Scoring the gauges: the hourly HEFS, the official forecast and the chance of flood against the NWS observed
-  series (issue #13).
+- Scoring the gauges hour by hour, and testing the chance of flood against what happened (issue #13). The
+  flood peaks are scored.
 - Scoring HEFS against the flow it forecasts at the regulated basins (issue #30).
 - An interval on the ratio of a model's score to HEFS's.
 - The `MODEL.json` manifest itself, which caudal writes; hapi already reads it.

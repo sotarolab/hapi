@@ -9,7 +9,7 @@ const products = (cells: Cell[]) => [...new Set(cells.map((c) => c.product))]
  *  chart and tables site.py worded), then every product's CRPS by lead against persistence and climatology, and
  *  the same per point. Cells under the minimum number of forecast-days are shown dimmed. */
 export function LabPane({ index, onPick }: { index: Index; onPick: (lid: string) => void }) {
-  const { by_lead, by_point, versus = [] } = index.scores
+  const { by_lead, by_point, versus = [], peaks } = index.scores
   const prods = products(by_lead)
   const [product, setProduct] = useState<string | null>(null)
   const active = product && prods.includes(product) ? product : prods[0] ?? null
@@ -36,6 +36,13 @@ export function LabPane({ index, onPick }: { index: Index; onPick: (lid: string)
           no product is called best until the leads it leads on clear that count.
         </p>
       </section>
+      {peaks && (
+        <section className="panel">
+          <div className="panel-h"><h2>{peaks.label}</h2></div>
+          <p className="note">{peaks.note}</p>
+          <Worded table={peaks} onPick={onPick} />
+        </section>
+      )}
       {versus.map((v) => (
         <section className="panel" key={v.product}>
           <div className="panel-h"><h2>{v.label}</h2></div>
