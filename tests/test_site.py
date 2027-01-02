@@ -130,7 +130,7 @@ def test_past_forecasts_uses_the_shared_rule(tmp_path):
     for t, q50 in zip(one["times"], one["q50"]):
         when = datetime.strptime(t, "%Y-%m-%dT%H:%MZ").replace(tzinfo=UTC)
         found = score_gauges.known_before(issues, when, 1)
-        assert found is not None and found[1][when] == [q50]
+        assert found is not None and found[1][when] == [q50] * 5  # its five quantiles, equal in this file
     assert score_gauges.known_before(issues, datetime(2026, 11, 18, 5, tzinfo=UTC), 6) is None
 
 
@@ -184,6 +184,95 @@ def test_a_gauge_lists_its_floods(tmp_path):
     assert row["cells"] == ["NWS official, 24 h ahead", "10", "1", "1.4", "+1.0", "–"] and not row["thin"]
     (tmp_path / "scores" / "flood_peaks.csv").unlink()
     assert site.build(tmp_path, datetime(2027, 1, 2, tzinfo=UTC))["scores"]["peaks"] is None
+
+
+def hourly_ledger(folder: Path, rows: list[dict], day: str = "2026-12-30"):
+    """One day file of the gauges' hourly ledger, as score_gauges.py writes it, from the columns each row names."""
+    (folder / "scores" / "flow_hourly").mkdir(parents=True, exist_ok=True)
+    with (folder / "scores" / "flow_hourly" / f"{day}.csv").open("w", newline="") as f:
+        w = csv.DictWriter(f, score_gauges.LEDGER, restval="")
+        w.writeheader()
+        w.writerows(rows)
+
+
+scored_hour = lambda product, time, qs, lid="GUEC1", lead=24, **more: {
+    "lid": lid, "time": time, "lead_h": lead, "product": product, "qs": qs, "persistence": 400, **more
+}  # fmt: skip
+
+
+def test_the_bootstrap_is_reproducible_and_brackets_the_mean():
+    blocks = [(1.0, 2.0), (2.0, 3.0), (4.0, 2.0), (3.0, 6.0)]
+    ratio = lambda s: s[1] / s[0]
+    (first,) = site.bootstrap(blocks, [ratio])
+    assert first == site.bootstrap(blocks, [ratio])[0]  # a fixed seed: the same ledger gives the same range
+    assert first is not None and first[0] < 13 / 10 < first[1]  # it holds the ratio of the whole sample
+    assert site.bootstrap([(1.0, 2.0)], [ratio]) == [(2.0, 2.0)]  # one day: every resample is that day
+    assert site.bootstrap(blocks, [lambda s: None]) == [None]
+
+
+def test_calibration_of_a_perfect_forecast_sits_on_the_diagonal():
+    spread = {0: 5, 1: 20, 2: 25, 3: 25, 4: 20, 5: 5}  # how often an observation falls between the quantiles
+    rows = [{"bin": str(b)} for b, n in spread.items() for _ in range(n)] + [{"bin": ""}]  # the official has none
+    assert site.calibration(rows) == [5, 25, 50, 75, 95]
+    assert site.calibration([{"bin": "0"}] * 4) == [100] * 5  # always under the forecast: every band too high
+    assert site.calibration([{"bin": ""}]) == [None] * 5
+
+
+def test_gauge_scores_compare_shared_hours_only():
+    rows = [
+        scored_hour("hefs", "2026-12-30T00:00Z", 100, in90=1, bin=2),
+        scored_hour("official", "2026-12-30T00:00Z", 160),
+        scored_hour("hefs", "2026-12-30T06:00Z", 900, in90=0, bin=5),  # the official forecast has no such hour
+        scored_hour("official", "2026-12-30T12:00Z", 900),  # and HEFS has none for this one
+        scored_hour("old_model", "2026-12-01T00:00Z", 50, in90=1, bin=2),
+        scored_hour("hefs", "2026-12-01T00:00Z", 50, in90=1, bin=2),
+    ]
+    now = datetime(2027, 1, 2, tzinfo=UTC)
+    (found,) = site.gauge_scores(rows, now)  # the model's newest hour is a month old: it has left the Lab
+    assert found["label"] == "Flood gauges, hour by hour: HEFS against NWS official"
+    (table,) = found["tables"]
+    assert table["columns"][4:9] == ["QS official", "Official / HEFS", "Skill HEFS", "Skill official", "Cover HEFS"]
+    (row,) = table["rows"]
+    assert row["cells"] == [
+        "24",
+        "1",
+        "1",
+        "100",
+        "160",
+        "1.60 (1.60 to 1.60)",
+        "75% (75% to 75%)",
+        "60% (60% to 60%)",
+        "100%",
+    ]
+    assert row["thin"]  # one day of twenty
+    assert found["x"] == [5, 25, 50, 75, 95] and found["chart"]["series"][-1]["values"] == [5, 25, 50, 75, 95]
+    assert found["chart"]["series"][0]["values"] == [0, 0, 66.7, 66.7, 66.7]  # all three HEFS hours, not the shared one
+    days = [f"2026-12-{d:02d}T00:00Z" for d in range(10, 30)]
+    many = [scored_hour(p, t, qs, in90=1, bin=2) for t in days for p, qs in (("hefs", 100), ("a_model", 80))]
+    model = site.gauge_versus(many, "a_model")
+    assert model is not None and not model["tables"][0]["rows"][0]["thin"]
+    assert model["tables"][0]["columns"][-1] == "Cover model" and model["tables"][0]["rows"][0]["cells"][5:] == [
+        "0.80 (0.80 to 0.80)",
+        "75% (75% to 75%)",
+        "80% (80% to 80%)",
+        "100%",
+        "100%",
+    ]
+    assert site.gauge_versus(many, "official") is None and site.gauge_scores([], now) == []
+
+
+def test_a_gauge_with_few_rows_keeps_the_badge(tmp_path):
+    hours = [f"2026-12-{d:02d}T00:00Z" for d in range(10, 30)]
+    hourly_ledger(
+        tmp_path,
+        [scored_hour("hefs", t, 100, in90=1, bin=2) for t in hours]
+        + [scored_hour("hefs", t, 100, lid="HOPC1", in90=1, bin=2) for t in hours[:19]],
+    )
+    index = site.build(tmp_path, datetime(2027, 1, 2, tzinfo=UTC))
+    points = {p["lid"]: p for p in index["points"]}
+    assert points["GUEC1"]["scored"] and points["GUEC1"]["note"] is None  # twenty scored hours
+    assert not points["HOPC1"]["scored"] and points["HOPC1"]["note"] == "under 20 scored hours so far"
+    assert not points["NVRC1"]["scored"]
 
 
 def test_a_model_that_stopped_issuing_is_not_drawn(tmp_path):

@@ -41,8 +41,8 @@ Three limits travel with these numbers. At Folsom, Millerton and New Melones, an
 Shasta, HEFS forecasts a flow nearer full natural flow than the scored inflow
 ([#30](https://github.com/sotarolab/hapi/issues/30)), so the all-points columns are not a like-for-like
 contest. The ratio has no interval, and four points over 43 issue days is a small sample. The record covers one
-wet season. At the flood gauges only the peak of each finished flood is scored so far; the score hour by
-hour is [#13](https://github.com/sotarolab/hapi/issues/13).
+wet season. The flood gauges have their own scores, in flow hour by hour and in feet at each flood peak
+(below); the chance of flood the page shows is not tested against outcomes yet.
 
 Today's numbers are in the [Lab](https://sotarolab.github.io/hapi/#lab).
 
@@ -67,7 +67,7 @@ it. One row per forecast-day in `data/scores/inflow_daily.csv`; the pooled table
 is printed. Model forecasts dropped under `data/forecasts/<model>/<point>/<issue date>.csv` (columns
 `date,lead,q05,...`) are scored the same way, as an ensemble of their quantiles. An hourly product is named for
 its issue hour (`<date>T<HH>Z.csv`, columns `time,lead,q05,...`); `site.py` draws its newest forecast on the
-point's chart and it is not scored hour by hour yet.
+point's chart and `score_gauges.py` scores it at the gauges.
 
 Flood peaks: `score_gauges.py` reads each gauge's observed record as hourly values, the median of the readings
 in each hour, so one bad reading does not make a flood. A flood is a rise to the gauge's lowest flood stage or
@@ -77,6 +77,17 @@ observed peak, `data/scores/flood_peaks.csv` has one row: the newest forecast kn
 the peak, its highest hour within 24 hours of the observed peak, and the error in feet and in hours. HEFS
 gives the median of its members' peaks with their 5 to 95% range; a model gives the peak of its median line.
 A gauge's page lists its floods and the Lab pools them; a row with under 10 floods is marked thin.
+
+Gauges hour by hour: the same script writes `data/scores/flow_hourly/<day>.csv`, one file per valid day. For
+each gauge, valid hour (00, 06, 12, 18Z) and lead (1, 6, 24, 72, 120 hours) every product has one row from the
+newest forecast known at least the lead before: the quantile score on the five quantiles (the absolute error
+for the official forecast, which is one value), whether the observed flow fell in the 5 to 95% band, how many
+of the five quantiles lie below it, and the absolute error of persistence, the flow observed the lead before.
+A run writes the days that have no file and the last 3 days; an older day's file is final. The Lab compares
+HEFS with the official forecast, and with each hourly model at that model's gauges, on the hours both scored:
+by lead, the two scores, their ratio and each one's skill against persistence with the 5 to 95% range of 1,000
+resamples of whole days, the 90% coverage, and a calibration chart. There is no climatology baseline at a
+gauge: hapi's observed record there starts in October 2026.
 
 Hindcast: CNRFC keeps every 12Z HEFS issue since January 2014 as dated zips. `retro.py` fetches the issue day
 and the 14 leads of each one for the reservoir points into a separate folder with the same layout, and
@@ -98,7 +109,7 @@ and stopped. Each model's retrospective skill is in that package; the live score
     python ivt_field.py        # writes data/ivt_gfs/<cycle>.gz and data/synoptic_gfs/<cycle>.gz, once per forecast cycle
     python score.py            # refreshes data/cdec_inflow/<station>.csv, writes data/scores/inflow_daily.csv
     python live.py             # writes data/live/ and data/reservoir_ops/, appends to data/gauge_obs/, keeps data/nwps_rating/
-    python score_gauges.py     # writes data/scores/flood_peaks.csv: each forecast's flood peak beside the observed one
+    python score_gauges.py     # writes data/scores/flood_peaks.csv and data/scores/flow_hourly/<day>.csv: the gauges' scores
     python site.py             # writes data/site/: what the page reads
     python provenance.py <clone of the data branch>   # checks the two rules from its commit history
     python retro.py hindcast 2015-10-01 2025-09-30 && python score.py hindcast   # past HEFS issues, scored apart

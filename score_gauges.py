@@ -3,8 +3,11 @@ For every flood that is over, each product's forecast of the peak is set beside 
 hourly ensemble (data/hefs_hourly), the NWS official forecast (data/nwps_forecast) and any hourly model under
 data/forecasts/<model>/<lid>/<issue hour>.csv.
 
+Every product is also scored hour by hour, on the same valid hours and leads, against persistence.
+
 Run: python score_gauges.py [out_dir]   (default: data/)
-     writes out/scores/flood_peaks.csv, one row per flood, product and lead
+     writes out/scores/flood_peaks.csv, one row per flood, product and lead, and
+     out/scores/flow_hourly/<day>.csv, one row per gauge, valid hour, lead and product
 """
 
 from __future__ import annotations
@@ -14,13 +17,13 @@ import gzip
 import json
 import statistics
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from archive import FLOOD
 from contract import check_forecast
 from live import rating_latest, rating_stage
-from score import percentiles, read_hefs_hourly
+from score import LEVELS, percentiles, quantile_score, read_hefs_hourly
 
 PEAK_LEADS = (6, 24, 72, 120)  # hours before the observed peak at which a forecast of it is scored
 EVENT_GAP = timedelta(hours=24)  # a flood is over once the river has been below the stage this long
@@ -31,6 +34,12 @@ COLUMNS = [
     "fcst_cfs", "fcst_time", "low_cfs", "high_cfs", "low_ft", "high_ft", "inside", "error_ft", "error_h",
     "fcst_category",
 ]  # fmt: skip
+
+LEADS = (1, 6, 24, 72, 120)  # hours ahead at which every product is scored hour by hour
+VALID_HOURS = (0, 6, 12, 18)  # the hours of a day that are scored: four a day is enough to rank, and stays small
+RECENT_DAYS = 3  # a run rewrites this many days of the hourly ledger; an older day that has a file is final
+FIVE = [f"q{round(100 * level):02d}" for level in LEVELS]  # the columns of a model file that are scored
+LEDGER = ["lid", "time", "lead_h", "product", "known", "obs_cfs", "qs", "in90", "bin", "persistence"]
 
 Issues = list[tuple[datetime, dict[datetime, list]]]  # (when it was known, {hour: values}), oldest first
 
@@ -121,17 +130,20 @@ def official_issues(out: Path, lid: str, keep=lambda known: True) -> Issues:
 
 
 def model_issues(out: Path, lid: str, keep=lambda known: True) -> dict[str, Issues]:
-    """{model: every hourly forecast of a gauge `keep` wants, as {hour: [its median in cfs]}}. A file that breaks
-    the contract is left out, as score.py leaves it out."""
+    """{model: every hourly forecast of a gauge `keep` wants, as {hour: its quantiles at LEVELS in cfs}}. A file
+    that breaks the contract is left out, as score.py leaves it out, and so is one without those five columns."""
     found: dict[str, Issues] = {}
     for d in sorted((out / "forecasts").glob(f"*/{lid}")) if (out / "forecasts").is_dir() else []:
         for p in sorted(d.glob("*T*Z.csv")):
             known = datetime.strptime(p.stem, "%Y-%m-%dT%HZ").replace(tzinfo=UTC)
             if keep(known) and not check_forecast(p):
                 with p.open() as f:
+                    reader = csv.DictReader(f)
+                    if not set(FIVE) <= set(reader.fieldnames or []):
+                        continue
                     rows = {
-                        datetime.strptime(r["time"], "%Y-%m-%dT%H:%MZ").replace(tzinfo=UTC): [float(r["q50"])]
-                        for r in csv.DictReader(f)
+                        datetime.strptime(r["time"], "%Y-%m-%dT%H:%MZ").replace(tzinfo=UTC): [float(r[q]) for q in FIVE]
+                        for r in reader
                     }
                 found.setdefault(d.parent.name, []).append((known, rows))
     return found
@@ -149,7 +161,7 @@ def forecast_peak(product: str, rows: dict[datetime, list], peak_at: datetime, r
         t, ft = highest([(t, v[0]) for t, v in near.items()])
         return {"fcst_ft": ft, "fcst_cfs": near[t][1], "fcst_time": t}
     if product != "hefs":
-        t, cfs = highest([(t, v[0]) for t, v in near.items()])
+        t, cfs = highest([(t, v[FIVE.index("q50")]) for t, v in near.items()])
         return {"fcst_ft": feet(cfs), "fcst_cfs": cfs, "fcst_time": t}
     traces = [[(t, v) for t, v in zip(near, member) if v is not None] for member in zip(*near.values())]
     peaks = [highest(trace) for trace in traces if trace]
@@ -221,16 +233,96 @@ def flood_peaks(out: Path) -> list[dict]:
     return rows
 
 
+def hourly_scores(observed: dict, issues: dict[str, Issues], lid: str, day: date) -> list[dict]:
+    """A gauge's rows of the hourly ledger for one valid day: at each hour of VALID_HOURS that has an observed
+    flow, and each lead of LEADS with an observed flow that long before, one row per product from the forecast
+    `known_before` picks. An ensemble and a model are scored on their five quantiles at LEVELS (quantile_score),
+    with whether the observation fell in the 5 to 95% band (`in90`) and how many of the five quantiles lie below
+    it (`bin`, 0 to 5). The official forecast is one value, so its score is its absolute error. Persistence is
+    the flow observed at the lead before, scored the same way."""
+    rows = []
+    for h in VALID_HOURS:
+        t = datetime(day.year, day.month, day.day, h, tzinfo=UTC)
+        y = observed.get(t, (None, None))[0]
+        if y is None:
+            continue
+        for lead in LEADS:
+            before = observed.get(t - timedelta(hours=lead), (None, None))[0]
+            if before is None:
+                continue
+            for product, series in issues.items():
+                found = known_before(series, t, lead)
+                if found is None:
+                    continue
+                values = found[1][t]
+                if product == "official":
+                    if values[1] is None:  # an official forecast of stage with no flow beside it
+                        continue
+                    scored = {"qs": abs(values[1] - y)}
+                else:
+                    five = percentiles([v for v in values if v is not None]) if product == "hefs" else values
+                    scored = {
+                        "qs": quantile_score(five, y),
+                        "in90": int(five[0] <= y <= five[-1]),
+                        "bin": sum(q < y for q in five),
+                    }
+                rows.append(
+                    {
+                        "lid": lid,
+                        "time": t,
+                        "lead_h": lead,
+                        "product": product,
+                        "known": found[0],
+                        "obs_cfs": y,
+                        **scored,
+                        "persistence": abs(before - y),
+                    }
+                )
+    return rows
+
+
+def write_hourly(out: Path, now: datetime) -> int:
+    """Write out/scores/flow_hourly/<day>.csv for every day since the first archived forecast that has no file,
+    and for the last RECENT_DAYS days; a finished day that has a file is left as it is, so an hourly run rewrites
+    a few small files and not the record. A day with no row still gets its file, so it is not tried again.
+    Returns the number of rows written."""
+    d = out / "scores" / "flow_hourly"
+    d.mkdir(parents=True, exist_ok=True)
+    stamps = [p.stem[:8] for product in ("hefs_hourly", "nwps_forecast") for p in (out / product).glob("*/*.gz")]
+    stamps += [p.stem[:10].replace("-", "") for p in (out / "forecasts").glob("*/*/*T*Z.csv")]
+    if not stamps:
+        return 0
+    first = datetime.strptime(min(stamps), "%Y%m%d").date()
+    days = [first + timedelta(days=k) for k in range((now.date() - first).days + 1)]
+    todo = [day for day in days if (now.date() - day).days < RECENT_DAYS or not (d / f"{day}.csv").exists()]
+    opened = datetime(todo[0].year, todo[0].month, todo[0].day, tzinfo=UTC) - REACH
+    rows: dict[date, list[dict]] = {day: [] for day in todo}
+    for lid in FLOOD:
+        observed = observed_hourly(out, lid)
+        keep = lambda known: known >= opened
+        issues = {"hefs": hefs_issues(out, lid, keep), "official": official_issues(out, lid, keep)}
+        issues.update(model_issues(out, lid, keep))
+        for day in todo if observed else ():
+            rows[day] += hourly_scores(observed, issues, lid, day)
+    for day, found in rows.items():
+        with (d / f"{day}.csv").open("w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(LEDGER)
+            w.writerows([text(k, r.get(k)) for k in LEDGER] for r in found)
+    return sum(len(found) for found in rows.values())
+
+
 def text(key: str, v) -> str:
     """A ledger cell: a time to the minute, a flow to the cfs, feet and hours to 0.01, nothing for None."""
     if isinstance(v, datetime):
         return f"{v:%Y-%m-%dT%H:%MZ}"
     if isinstance(v, float):
-        return f"{v:.0f}" if key.endswith("_cfs") else f"{round(v, 2):g}"
+        return f"{v:.0f}" if key.endswith("_cfs") else f"{round(v, 2):g}" if abs(v) < 1000 else f"{v:.1f}"
     return "" if v is None else str(v)
 
 
 def main(out: Path) -> int:
+    hourly = write_hourly(out, datetime.now(UTC))
     rows = flood_peaks(out)
     path = out / "scores" / "flood_peaks.csv"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -241,7 +333,7 @@ def main(out: Path) -> int:
     floods = {(r["lid"], r["peak_time"]) for r in rows}
     print(
         f"{datetime.now(UTC):%Y-%m-%dT%H:%MZ} {len(floods)} finished floods at {len({lid for lid, _ in floods})} "
-        f"gauges, {len(rows)} forecast peaks"
+        f"gauges, {len(rows)} forecast peaks; {hourly} hourly rows written"
     )
     return 0
 

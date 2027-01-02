@@ -9,7 +9,7 @@ const products = (cells: Cell[]) => [...new Set(cells.map((c) => c.product))]
  *  chart and tables site.py worded), then every product's CRPS by lead against persistence and climatology, and
  *  the same per point. Cells under the minimum number of forecast-days are shown dimmed. */
 export function LabPane({ index, onPick }: { index: Index; onPick: (lid: string) => void }) {
-  const { by_lead, by_point, versus = [], peaks } = index.scores
+  const { by_lead, by_point, versus = [], peaks, gauges = [] } = index.scores
   const prods = products(by_lead)
   const [product, setProduct] = useState<string | null>(null)
   const active = product && prods.includes(product) ? product : prods[0] ?? null
@@ -43,7 +43,7 @@ export function LabPane({ index, onPick }: { index: Index; onPick: (lid: string)
           <Worded table={peaks} onPick={onPick} />
         </section>
       )}
-      {versus.map((v) => (
+      {[...gauges, ...versus].map((v) => (
         <section className="panel" key={v.product}>
           <div className="panel-h"><h2>{v.label}</h2></div>
           <p className="note">{v.note}</p>
@@ -53,7 +53,7 @@ export function LabPane({ index, onPick }: { index: Index; onPick: (lid: string)
               <WeatherPlot x={v.x} xLabel={v.x_label} chart={v.chart} />
             </div>
           )}
-          {v.tables.map((t) => <div className="block" key={t.label}><span className="eyebrow">{t.label}</span><p className="note">{t.note}</p><Worded table={t} onPick={onPick} /></div>)}
+          {v.tables.map((t) => <div className="block" key={t.label}><span className="eyebrow">{t.label}</span>{t.note && <p className="note">{t.note}</p>}<Worded table={t} onPick={onPick} /></div>)}
         </section>
       ))}
       <section className="panel">

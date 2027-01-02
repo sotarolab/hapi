@@ -10,8 +10,9 @@ from __future__ import annotations
 import csv
 import gzip
 import json
+import random
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -22,12 +23,14 @@ from contract import check_forecast, read_manifest
 from ivt_field import load as load_ivt
 from live import CATEGORIES, rating_latest, rating_stage
 from points import GAUGES, RESERVOIRS
-from score import LEADS, NOISY, SCORED, percentiles, read_hefs, read_hefs_hourly, read_obs
+from score import LEADS, LEVELS, NOISY, SCORED, percentiles, read_hefs, read_hefs_hourly, read_obs
 from score_gauges import known_before
 
 MIN_PAIRS = 20  # a scorecard cell with fewer forecast-days is shown but flagged thin
 MIN_ISSUE_DAYS = 20  # a row of HEFS against a model with fewer issue days is shown but flagged thin
 MIN_FLOODS = 10  # a row of the Lab's flood-peak table with fewer floods is shown but flagged thin
+BOOT = 1000  # resamples of whole days behind each interval in the Lab's gauge tables
+CALIBRATION = (24, 120)  # the leads, in hours, whose calibration the Lab draws for HEFS
 FLOOD_LEADS = (72, 24)  # hours before the observed peak that a gauge's own table of floods gives
 # A model with no issue for this long has left the Lab: 14 days is the longest lead, so by then every forecast
 # it made has been scored. Its rows stay in the ledger. A missed day or two does not take a model off.
@@ -1097,6 +1100,176 @@ def peaks_table(rows: list[dict]) -> dict | None:
     }
 
 
+def hourly_rows(out: Path) -> list[dict]:
+    """The hourly ledger of the gauges (score_gauges.py): one row per gauge, valid hour, lead and product."""
+    d = out / "scores" / "flow_hourly"
+    rows = []
+    for p in sorted(d.glob("*.csv")) if d.is_dir() else []:
+        with p.open() as f:
+            rows += csv.DictReader(f)
+    return rows
+
+
+def bootstrap(blocks: list[tuple], stats: list, n: int = BOOT, seed: int = 0) -> list[tuple[float, float] | None]:
+    """For each of `stats`, a function of the column sums of `blocks`, the 5 and 95% of its value over `n`
+    resamples of the blocks drawn with replacement. A block is one valid day's sums: the hours of a storm rise
+    and fall together across gauges and leads, so days are drawn whole. Days are still not independent, so the
+    range is narrower than the truth by an amount not estimated. The seed is fixed: the same ledger gives the
+    same range. None for a statistic no resample could compute."""
+    rng = random.Random(seed)
+    k = len(blocks)
+    sums = [[sum(column) for column in zip(*(blocks[rng.randrange(k)] for _ in range(k)))] for _ in range(n)]
+    found = []
+    for stat in stats:
+        values = sorted(v for v in map(stat, sums) if v is not None)
+        found.append(
+            (values[round(0.05 * (len(values) - 1))], values[round(0.95 * (len(values) - 1))]) if values else None
+        )
+    return found
+
+
+def calibration(rows: list[dict]) -> list[float | None]:
+    """At each of the five scored quantiles, the share (%) of observations at or below the forecast's quantile:
+    5, 25, 50, 75 and 95 for a calibrated forecast. From `bin`, the number of quantiles below the observation."""
+    bins = [int(r["bin"]) for r in rows if r["bin"] != ""]
+    return [round(100 * sum(b < k for b in bins) / len(bins), 1) if bins else None for k in range(1, 6)]
+
+
+def gauge_versus(rows: list[dict], other: str) -> dict | None:
+    """HEFS against another product at the flood gauges, over the rows both have for the same gauge, valid hour
+    and lead: a table by lead, worded, with a bootstrap range on the ratio and on each skill, and a chart of
+    calibration. None when they share no row."""
+    key = lambda r: (r["lid"], r["time"], r["lead_h"])
+    hefs = {key(r): r for r in rows if r["product"] == "hefs"}
+    pairs = [(hefs[key(r)], r) for r in rows if r["product"] == other and key(r) in hefs]
+    if not pairs:
+        return None
+    name = product_label(other)
+    short = "official" if other == "official" else "model"
+    banded = other != "official"  # the official forecast is one value: no band to cover with
+    over = lambda a, b: a / b if b else None
+    stats = [
+        lambda s: over(s[1], s[0]),
+        lambda s: None if not s[2] else 1 - s[0] / s[2],
+        lambda s: None if not s[2] else 1 - s[1] / s[2],
+    ]
+    ranged = lambda value, found, form: (
+        "–"
+        if value is None
+        else format(value, form) + (f" ({format(found[0], form)} to {format(found[1], form)})" if found else "")
+    )
+    lines = []
+    for lead in sorted({int(h["lead_h"]) for h, _ in pairs}):
+        group = [(h, o) for h, o in pairs if int(h["lead_h"]) == lead]
+        days: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
+        for h, o in group:
+            day = days[h["time"][:10]]
+            day[0] += float(h["qs"])
+            day[1] += float(o["qs"])
+            day[2] += float(h["persistence"])
+        blocks = [tuple(v) for v in days.values()]
+        total = [sum(column) for column in zip(*blocks)]
+        ratio, skill_hefs, skill_other = bootstrap(blocks, stats)
+        cover = lambda side: f"{sum(int(pair[side]['in90']) for pair in group) / len(group):.0%}"
+        lines.append(
+            {
+                "cells": [
+                    str(lead),
+                    str(len(days)),
+                    f"{len(group):,}",
+                    f"{total[0] / len(group):,.0f}",
+                    f"{total[1] / len(group):,.0f}",
+                    ranged(stats[0](total), ratio, ".2f"),
+                    ranged(stats[1](total), skill_hefs, ".0%"),
+                    ranged(stats[2](total), skill_other, ".0%"),
+                    cover(0),
+                    *([cover(1)] if banded else []),
+                ],
+                "thin": len(days) < MIN_ISSUE_DAYS,
+                "lid": None,
+            }
+        )
+    gauges = sorted({h["lid"] for h, _ in pairs})
+    where = (
+        "every gauge both scored"
+        if other == "official"
+        else ", ".join(GAUGES[lid][0] for lid in GAUGES if lid in gauges)
+    )
+    at = lambda product, lead, among: calibration(
+        [r for pair in among for r in pair if r["product"] == product and int(r["lead_h"]) == lead]
+    )
+    diagonal = {"label": "calibrated", "colour": "--official", "values": [100 * level for level in LEVELS]}
+    if banded:
+        chart_label = f"Calibration {CALIBRATION[0]} hours ahead, on the hours both scored"
+        series = [
+            {"label": "HEFS", "colour": "--cool", "values": at("hefs", CALIBRATION[0], pairs)},
+            {"label": name, "colour": "--ml", "values": at(other, CALIBRATION[0], pairs)},
+        ]
+    else:
+        chart_label = "Calibration of HEFS, every hour it scored"
+        alone = [(r,) for r in hefs.values()]
+        series = [
+            {"label": f"HEFS, {lead} h ahead", "colour": colour, "values": at("hefs", lead, alone)}
+            for lead, colour in zip(CALIBRATION, ("--cool", "--warn"))
+        ]
+    return {
+        "product": f"gauges-{other}",
+        "label": f"Flood gauges, hour by hour: HEFS against {name}",
+        "note": (
+            f"Scored at {where}, at 00, 06, 12 and 18Z, on the hours both have a forecast for. QS is the quantile "
+            "score in cfs at the 5, 25, 50, 75 and 95% quantiles (Gneiting and Raftery 2007), lower is better; the "
+            "official forecast is one value, so its QS is its absolute error. A row takes the newest forecast "
+            "known at least the lead before the hour: HEFS and the official forecast come once or twice a day, "
+            "so at 1 and 6 hours theirs is often half a day old, while a model issues every hour. Skill is 1 "
+            "minus QS over the absolute error of persistence, the flow observed the lead before. The ratio and "
+            f"the skills carry the 5 to 95% range of {BOOT:,} resamples of whole days; days of one storm are not "
+            "independent, so the true range is wider. Cover is the share of observations inside the 5 to 95% "
+            f"band, 90% when calibrated. A row under {MIN_ISSUE_DAYS} days is dimmed. The chart gives the share "
+            "of observations at or below each forecast quantile: on the line when calibrated, a curve flatter "
+            "than the line when the bands are too narrow."
+        ),
+        "tables": [
+            {
+                "label": "By lead",
+                "note": "",
+                "columns": [
+                    "Lead, h",
+                    "Days",
+                    "Hours",
+                    "QS HEFS",
+                    f"QS {short}",
+                    f"{short.capitalize()} / HEFS",
+                    "Skill HEFS",
+                    f"Skill {short}",
+                    "Cover HEFS",
+                    *([f"Cover {short}"] if banded else []),
+                ],
+                "rows": lines,
+            }
+        ],
+        "x": [round(100 * level) for level in LEVELS],
+        "x_label": "forecast quantile, %",
+        "chart": {
+            "id": f"calibration-{other}",
+            "label": chart_label,
+            "unit": "%",
+            "digits": 0,
+            "series": [*series, diagonal],
+        },
+    }
+
+
+def gauge_scores(rows: list[dict], now: datetime) -> list[dict]:
+    """The Lab's comparisons at the gauges: HEFS against the official forecast, then against each model that
+    has a scored hour in the last RETIRED_DAYS days (a model that stopped leaves the Lab, as at the reservoirs)."""
+    since = f"{now - timedelta(days=RETIRED_DAYS):%Y-%m-%dT%H:%MZ}"
+    newest: dict[str, str] = {}
+    for r in rows:
+        newest[r["product"]] = max(newest.get(r["product"], ""), r["time"])
+    others = sorted((p for p, t in newest.items() if p != "hefs" and t >= since), key=lambda p: (p != "official", p))
+    return [found for other in others if (found := gauge_versus(rows, other))]
+
+
 def paired(pairs: list[tuple[dict, dict]]) -> dict:
     """The numbers of one row of HEFS against a model, over (HEFS row, model row) pairs of the same forecast-days:
     issue days, forecast-days, and for the two in that order the mean quantile score, the skill against
@@ -1259,6 +1432,8 @@ def build(out: Path, now: datetime) -> dict:
     nearness = {}
     gauges = []  # what board() reads, per gauge
     flood_rows = peak_rows(out)
+    hourly = hourly_rows(out)
+    scored_hours = Counter(r["lid"] for r in hourly if r["product"] == "hefs")
     for lid, (name, lat, lon) in RESERVOIRS.items():
         files = list((out / "hefs_daily" / lid).glob("*.gz")) if (out / "hefs_daily" / lid).is_dir() else []
         archive_days |= {p.stem[:8] for p in files}
@@ -1306,8 +1481,9 @@ def build(out: Path, now: datetime) -> dict:
             "lat": lat,
             "lon": lon,
             "usgs": usgs,
-            "scored": False,
-            "note": "forecasts archived; daily scoring not yet wired",
+            # scored once the hourly ledger holds MIN_PAIRS hours of HEFS at the gauge
+            "scored": scored_hours[lid] >= MIN_PAIRS,
+            "note": None if scored_hours[lid] >= MIN_PAIRS else f"under {MIN_PAIRS} scored hours so far",
         }
         points.append(point)
         live = live_latest(out, lid) or {}
@@ -1371,7 +1547,7 @@ def build(out: Path, now: datetime) -> dict:
         "featured": featured if featured and nearness[featured] > (0, 0) else None,
         "legend": {"items": STATUSES, "note": LEGEND_NOTE},
         "board": board(gauges),
-        "scores": {**scorecards(out, now), "peaks": peaks_table(flood_rows)},
+        "scores": {**scorecards(out, now), "peaks": peaks_table(flood_rows), "gauges": gauge_scores(hourly, now)},
     }
     (site / "index.json").write_text(json.dumps(index))
     field = ivt_page(out, now)
