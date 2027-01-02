@@ -18,7 +18,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from ar_scale import IVT_AR_THRESHOLD, classify_ar
-from basins import BASINS
+from basins import BASINS, OUTLINES
 from contract import check_forecast, read_manifest
 from ivt_field import load as load_ivt
 from live import CATEGORIES, rating_latest, rating_stage
@@ -105,7 +105,8 @@ STATUSES = [
 ]
 LEGEND_NOTE = (
     "A gauge's colour is the highest NWS flood category its official forecast reaches in the hours ahead. "
-    "A faint square is a reservoir that is archived but not scored."
+    "A faint square is a reservoir that is archived but not scored. The outline is the basin above the selected "
+    "point, as the USGS NLDI draws it; a reservoir's is taken at the USGS gauge below its dam."
 )
 # The colour steps of the IVT map: the peak-IVT thresholds of the AR scale (ar_scale.py), from the floor of AR
 # conditions up. Below the first step the map shows nothing.
@@ -848,6 +849,11 @@ def weather_window(out: Path, lid: str) -> tuple[Path, dict] | None:
     return files[-1], merged
 
 
+def basin_shape(lid: str) -> dict | None:
+    """The basin of a point for the map to draw: its rings as [lat, lon] (basins.py) and the colour of the line."""
+    return {"rings": OUTLINES[lid], "colour": "--ink"} if lid in OUTLINES else None
+
+
 def basin_note(lid: str, basin: dict) -> str:
     """What the basin rain of a point is the mean over. A reservoir's basin is taken at the USGS gauge below its
     dam, so its sentence names that gauge and sets the outline's area beside the one USGS publishes there."""
@@ -1569,6 +1575,7 @@ def build(out: Path, now: datetime) -> dict:
                     "models": models_latest(out, lid, now),
                     "official": None,
                     "weather": weather_latest(out, lid),
+                    "basin": basin_shape(lid),
                     "live": live,
                     "alerts": [],
                 }
@@ -1627,6 +1634,7 @@ def build(out: Path, now: datetime) -> dict:
                     "models": {k: with_feet(m, rating, QUANTILES) for k, m in models_latest(out, lid, now).items()},
                     "official": official,
                     "weather": weather_latest(out, lid, gauge=True),
+                    "basin": basin_shape(lid),
                     "live": {k: v for k, v in live.items() if k != "alerts"} or None,
                     "alerts": alerts,
                     "flood": flood,

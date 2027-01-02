@@ -134,6 +134,8 @@ it to `basins.json`, and `weather.py` asks for the rain at those points. A reser
 gauge below its dam (`BELOW_DAM` in `points.py`), since the NLDI has no outline for a dam; the page names the
 gauge and sets the outline's area beside the drainage area USGS publishes there. The two agree within 2% at 13
 reservoirs; the outline is 7% smaller at Shasta and at Isabella. The other weather panels are at the point.
+`basins.py` also writes each outline to `outlines.json`, thinned to at most 200 points a ring, and the map draws
+the outline of the selected point.
 A gauge's page has three weather charts, basin rain, IVT and soil moisture, and the freezing level where its
 lowest value of the next 72 hours is below the highest of the basin's points; a reservoir has all seven.
 

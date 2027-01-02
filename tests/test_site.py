@@ -471,6 +471,20 @@ def test_a_reservoir_keeps_every_panel(tmp_path):
     assert [t["label"].split(",")[0] for t in got["tiles"]] == ["AR scale", "Precip through Nov 17", "Freezing level"]
 
 
+def test_a_point_file_carries_its_basin(tmp_path, monkeypatch):
+    monkeypatch.delitem(site.OUTLINES, "HOPC1")  # a point that outlines.json does not hold
+    for lid in ("GUEC1", "FOLC1", "HOPC1"):
+        weather_file(tmp_path, lid)
+    index = site.build(tmp_path, datetime(2026, 11, 16, 1, tzinfo=UTC))
+    file = lambda lid: json.loads((tmp_path / "site" / "points" / f"{lid}.json").read_text())
+    for lid in ("GUEC1", "FOLC1"):  # a gauge and a reservoir
+        assert file(lid)["basin"] == {"rings": site.OUTLINES[lid], "colour": "--ink"}
+        assert all(len(point) == 2 and 32 < point[0] < 42.5 for ring in file(lid)["basin"]["rings"] for point in ring)
+    assert file("HOPC1")["basin"] is None
+    assert "The outline is the basin above the selected point" in index["legend"]["note"]
+    assert "a reservoir's is taken at the USGS gauge below its dam" in index["legend"]["note"]
+
+
 def test_a_reservoir_shows_basin_rain_and_names_its_gauge(tmp_path):
     weather_file(tmp_path, "FOLC1", basin_precip_mm={"GFS": [25.4 / 48] * 48})
     panel = site.weather_latest(tmp_path, "FOLC1")

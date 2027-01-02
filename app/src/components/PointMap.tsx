@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { api, type Index, type Point } from '../api'
+import { api, type Index, type Point, type PointData } from '../api'
 import type { IvtField } from '../lib/ivt'
 import { ivtLayer } from './IvtLayer'
 
@@ -94,7 +94,7 @@ function mark(p: Point): L.DivIcon {
  *  button at the bottom left plays the last 50 minutes of radar. The IVT button lays the field site.py wrote
  *  over the northeast Pacific as moving particles, with a time bar, and widens the map to the page while on.
  *  The map takes the size of its container. */
-export function PointMap({ points, legend, selected, onSelect, tick = 0 }: { points: Point[]; legend?: Index['legend']; selected: string | null; onSelect: (lid: string) => void; tick?: number }) {
+export function PointMap({ points, legend, selected, onSelect, tick = 0, basin }: { points: Point[]; legend?: Index['legend']; selected: string | null; onSelect: (lid: string) => void; tick?: number; basin?: PointData['basin'] }) {
   const el = useRef<HTMLDivElement>(null)
   const map = useRef<L.Map | null>(null)
   const markers = useRef<Map<string, L.Marker>>(new Map())
@@ -186,6 +186,16 @@ export function PointMap({ points, legend, selected, onSelect, tick = 0 }: { poi
       mk.setZIndexOffset(on ? 1000 : 0)
     })
   }, [selected, points])
+
+  // The selected point's basin, as site.py gives it: a line with a faint fill that takes no click and moves nothing.
+  // Each ring is its own polygon: Leaflet reads a second ring of one polygon as a hole.
+  const rings = JSON.stringify(basin?.rings ?? null)
+  useEffect(() => {
+    const m = map.current
+    if (!m || !basin) return
+    const shape = L.polygon(basin.rings.map((ring) => [ring]), { color: css(basin.colour), weight: 1.5, fillOpacity: 0.08, interactive: false }).addTo(m)
+    return () => { shape.remove() }
+  }, [rings, basin?.colour])
 
   const shown = ivtOn && ivt
   return (

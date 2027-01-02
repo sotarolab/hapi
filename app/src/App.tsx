@@ -66,7 +66,7 @@ export default function App() {
                 <optgroup label="Flood gauges">{points.filter((p) => p.kind === 'gauge').map((p) => <option key={p.lid} value={p.lid}>{p.name} · {p.lid}</option>)}</optgroup>
               </select>
             </label>
-            <PointMap points={points} legend={index.data?.legend} selected={current} onSelect={pick} tick={tick} />
+            <PointMap points={points} legend={index.data?.legend} selected={current} onSelect={pick} tick={tick} basin={point.data?.lid === current ? point.data?.basin : null} />
           </aside>
           <main className="detail">
             {index.data?.board && (

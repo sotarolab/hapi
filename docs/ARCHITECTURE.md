@@ -161,7 +161,7 @@ pane, for instance, draws whatever tiles and series `site.py` wrote, with their 
 | `points.py` | The 15 reservoirs and 17 gauges: names, coordinates, USGS ids |
 | `archive.py` | Feeds (17 reservoir points, 17 gauges and their river reaches) and the fetch and save helpers the other scripts share; CDEC station per reservoir |
 | `weather.py` | Open-Meteo fetch, IVT from the pressure levels, the basin rain of each point, the derived file |
-| `basins.py` | Run by hand when the points change: the basin above each gauge, and above the USGS gauge below each dam, from the USGS NLDI, its area and up to 9 sample points inside it, written to `basins.json` on `main` |
+| `basins.py` | Run by hand when the points change: the basin above each gauge, and above the USGS gauge below each dam, from the USGS NLDI, its area and up to 9 sample points inside it, written to `basins.json` on `main`, and its outline, thinned, to `outlines.json` for the map |
 | `ivt_field.py` | NOAA's GRIB filter for GFS, a decoder for simple-packed GRIB2, the IVT field and the synoptic fields per forecast cycle |
 | `ar_scale.py` | The atmospheric river scale of Ralph et al. (2019) on hourly IVT |
 | `contract.py` | The rules a model forecast file and its manifest meet, and their check |
