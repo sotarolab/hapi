@@ -14,14 +14,14 @@ type View = { tab: Tab; lid: string | null; stage: boolean }
 const REFRESH_MS = 10 * 60_000
 /** How far back the flow chart opens; 0 is the whole record. It runs to the end of the forecasts. */
 const BACK = [{ days: 10, label: '10 d' }, { days: 30, label: '30 d' }, { days: 0, label: 'all' }]
-/** The weather panels in view are a choice the browser keeps. */
-const PANELS_KEY = 'hapi.panels'
-const DEFAULT_PANELS = ['precip', 'ivt', 'temperature']
-function readPanels(): string[] {
+/** The weather panels in view are a choice the browser keeps, one per kind of point; null before the reader
+ *  has picked, when the panels in view are the ones site.py marked `open`. */
+const panelsKey = (kind: string) => `hapi.panels.${kind}`
+function readPanels(kind: string): string[] | null {
   try {
-    const v: unknown = JSON.parse(localStorage.getItem(PANELS_KEY) ?? 'null')
-    return Array.isArray(v) ? v.map(String) : DEFAULT_PANELS
-  } catch { return DEFAULT_PANELS }
+    const v: unknown = JSON.parse(localStorage.getItem(panelsKey(kind)) ?? 'null')
+    return Array.isArray(v) ? v.map(String) : null
+  } catch { return null }
 }
 
 /** The URL hash carries the pane, the point and the chart's view: #lab, #sky?p=GUEC1, #forecast?p=GUEC1&v=stage. */
@@ -102,13 +102,14 @@ function PointDetail({ point, stage: wantStage, onStage }: { point: PointData; s
   const [opened, setOpened] = useState(0)  // counts presses of a look-back button: each reopens the flow chart, undoing a zoom
   const [pastLead, setPastLead] = useState<number | null>(null)
   const [revisions, setRevisions] = useState(false)
-  const [panels, setPanels] = useState(readPanels)
-  const toggle = (id: string) => setPanels((prev) => {
-    const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    try { localStorage.setItem(PANELS_KEY, JSON.stringify(next)) } catch { /* private mode: the choice lasts the visit */ }
-    return next
-  })
+  const [picked, setPicked] = useState<Record<string, string[]>>({})  // this visit's choices, by kind of point
   const charts = point.weather?.charts ?? []
+  const panels = picked[point.kind] ?? readPanels(point.kind) ?? charts.filter((c) => c.open).map((c) => c.id)
+  const toggle = (id: string) => {
+    const next = panels.includes(id) ? panels.filter((x) => x !== id) : [...panels, id]
+    try { localStorage.setItem(panelsKey(point.kind), JSON.stringify(next)) } catch { /* private mode: the choice lasts the visit */ }
+    setPicked({ ...picked, [point.kind]: next })
+  }
   const shown = charts.filter((c) => panels.includes(c.id))
   const since = back ? Math.floor(Date.now() / 3_600_000) * 3600 - back * 86400 : undefined
   const models = Object.entries(point.models)
