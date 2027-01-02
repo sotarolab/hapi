@@ -7,7 +7,8 @@ Every product is also scored hour by hour, on the same valid hours and leads, ag
 
 Run: python score_gauges.py [out_dir]   (default: data/)
      writes out/scores/flood_peaks.csv, one row per flood, product and lead, and
-     out/scores/flow_hourly/<day>.csv, one row per gauge, valid hour, lead and product
+     out/scores/flow_hourly/<day>.csv, one row per gauge, valid hour, lead and product, and
+     out/scores/flood_chance.csv, one row per gauge and day: the chance of flood the page gave, and the outcome
 """
 
 from __future__ import annotations
@@ -39,6 +40,8 @@ LEADS = (1, 6, 24, 72, 120)  # hours ahead at which every product is scored hour
 VALID_HOURS = (0, 6, 12, 18)  # the hours of a day that are scored: four a day is enough to rank, and stays small
 RECENT_DAYS = 3  # a run rewrites this many days of the hourly ledger; an older day that has a file is final
 FIVE = [f"q{round(100 * level):02d}" for level in LEVELS]  # the columns of a model file that are scored
+FLOOD_DAYS = 5  # the chance of flood looks this far ahead: about the span of the NWS official forecast
+CHANCE = ["lid", "time", "category", "known", "members", "reaching", "official", "flooded"]
 LEDGER = ["lid", "time", "lead_h", "product", "known", "obs_cfs", "qs", "in90", "bin", "persistence"]
 
 Issues = list[tuple[datetime, dict[datetime, list]]]  # (when it was known, {hour: values}), oldest first
@@ -312,6 +315,72 @@ def write_hourly(out: Path, now: datetime) -> int:
     return sum(len(found) for found in rows.values())
 
 
+def member_peaks(rows: dict[datetime, list], start: datetime, end: datetime) -> list[float]:
+    """Each member's highest flow among the hours of an hourly HEFS file from `start` to `end`; a member with
+    no value there is left out. The chance of flood on the page and its test below count these peaks."""
+    ahead = [members for t, members in sorted(rows.items()) if start <= t <= end]
+    traces = [[v for v in member if v is not None] for member in zip(*ahead)]
+    return [max(trace) for trace in traces if trace]
+
+
+def main_category(alerts: list[dict]) -> dict | None:
+    """The flood category the chance of flood is about: minor, or the lowest the gauge has a flow for."""
+    levels = [a for a in alerts if a.get("cfs") is not None]
+    return next((a for a in levels if a["label"] == "Minor"), levels[0] if levels else None)
+
+
+def flood_chances(out: Path) -> list[dict]:
+    """The rows of out/scores/flood_chance.csv, as text: those on file, kept as they are, then one for each
+    gauge and day at 12Z not yet there whose FLOOD_DAYS days have been observed. A row holds what the page's
+    tile would have shown at that hour and what happened: of the members of the newest hourly HEFS file known
+    by then, how many peak at or above the category's flow within the days; whether the newest official
+    forecast known by then reaches the category's stage in them; and whether the observed hourly stage did."""
+    path = out / "scores" / "flood_chance.csv"
+    kept = []
+    if path.exists():
+        with path.open() as f:
+            kept = list(csv.DictReader(f))
+    done = {(r["lid"], r["time"]) for r in kept}
+    new = []
+    for lid in FLOOD:
+        live = out / "live" / f"{lid}.json"
+        category = main_category(json.loads(live.read_text()).get("alerts", [])) if live.exists() else None
+        files = sorted((out / "hefs_hourly" / lid).glob("*.gz")) if category else []
+        stages = {t: ft for t, (_, ft) in observed_hourly(out, lid).items() if ft is not None} if files else {}
+        if not stages or category is None:
+            continue
+        noon = stamped(files[0]).replace(hour=12, minute=0, second=0)
+        todo = []
+        while noon + timedelta(days=FLOOD_DAYS) <= max(stages):
+            if noon >= stamped(files[0]) and (lid, text("time", noon)) not in done:
+                todo.append(noon)
+            noon += timedelta(days=1)
+        keep = lambda known: any(timedelta(0) <= t0 - known <= REACH for t0 in todo)
+        hefs, official = hefs_issues(out, lid, keep), official_issues(out, lid, keep)
+        for t0 in todo:
+            end = t0 + timedelta(days=FLOOD_DAYS)
+            by_then = lambda issues: next(((known, rows) for known, rows in reversed(issues) if known <= t0), None)
+            ensemble, issued = by_then(hefs), by_then(official)
+            peaks = member_peaks(ensemble[1], t0, end) if ensemble else []
+            seen = [ft for t, ft in stages.items() if t0 < t <= end]
+            ahead = [v[0] for t, v in issued[1].items() if t0 <= t <= end] if issued else []
+            if ensemble and peaks and seen:
+                new.append(
+                    {
+                        "lid": lid,
+                        "time": t0,
+                        "category": category["label"],
+                        "known": ensemble[0],
+                        "members": len(peaks),
+                        "reaching": sum(peak >= category["cfs"] for peak in peaks),
+                        "official": int(max(ahead) >= category["ft"]) if ahead else None,
+                        "flooded": int(max(seen) >= category["ft"]),
+                    }
+                )
+    new.sort(key=lambda r: (r["time"], r["lid"]))
+    return kept + [{k: text(k, r[k]) for k in CHANCE} for r in new]
+
+
 def text(key: str, v) -> str:
     """A ledger cell: a time to the minute, a flow to the cfs, feet and hours to 0.01, nothing for None."""
     if isinstance(v, datetime):
@@ -330,10 +399,15 @@ def main(out: Path) -> int:
         w = csv.writer(f)
         w.writerow(COLUMNS)
         w.writerows([text(k, r.get(k)) for k in COLUMNS] for r in rows)
+    chances = flood_chances(out)
+    with (out / "scores" / "flood_chance.csv").open("w", newline="") as f:
+        w = csv.DictWriter(f, CHANCE)
+        w.writeheader()
+        w.writerows(chances)
     floods = {(r["lid"], r["peak_time"]) for r in rows}
     print(
         f"{datetime.now(UTC):%Y-%m-%dT%H:%MZ} {len(floods)} finished floods at {len({lid for lid, _ in floods})} "
-        f"gauges, {len(rows)} forecast peaks; {hourly} hourly rows written"
+        f"gauges, {len(rows)} forecast peaks; {hourly} hourly rows written; {len(chances)} chance rows"
     )
     return 0
 

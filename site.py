@@ -24,7 +24,8 @@ from ivt_field import load as load_ivt
 from live import CATEGORIES, rating_latest, rating_stage
 from points import GAUGES, RESERVOIRS
 from score import LEADS, LEVELS, NOISY, SCORED, percentiles, read_hefs, read_hefs_hourly, read_obs
-from score_gauges import known_before
+from score_gauges import FLOOD_DAYS, known_before, main_category
+from score_gauges import member_peaks as peaks_within
 
 MIN_PAIRS = 20  # a scorecard cell with fewer forecast-days is shown but flagged thin
 MIN_ISSUE_DAYS = 20  # a row of HEFS against a model with fewer issue days is shown but flagged thin
@@ -68,7 +69,10 @@ HEFS_QUANTILES = ["p05", "p25", "p50", "p75", "p95"]
 # The chance of flood counts the next five days of a HEFS file that runs thirty: about the span of the NWS
 # official forecast beside it (111 hours on 2026-12-29), so the two describe the same storm. It counts from
 # the build time, not the file's: a new file comes once or twice a day, and an hour already past is no chance.
-FLOOD_DAYS = 5
+# FLOOD_DAYS itself is score_gauges.py's, which tests the chance against what the river did.
+MIN_CHANCE_DAYS = 10  # a range of the chance with fewer gauge-days has no measured share to quote
+# The ranges the chance of flood is tested in: up to each edge, 0% on its own.
+CHANCE_BINS = [(0.0, "0%"), (0.10, "1 to 10%"), (0.50, "11 to 50%"), (0.90, "51 to 90%"), (1.0, "over 90%")]
 INFLOW_DAYS = 5  # the days after the issue day a reservoir's inflow volume is summed over
 AF_PER_CFS_DAY = 86400 / 43560  # acre-feet in a day at 1 cfs: 1.98
 # A day's mean outflow is flagged at this many times the mean of the day before and this many cfs more. A
@@ -508,12 +512,98 @@ def member_peaks(out: Path, lid: str, now: datetime) -> tuple[datetime, datetime
     known, hours = read_hefs_hourly(p)
     until = now + timedelta(days=FLOOD_DAYS)
     ahead = [(t, values) for t, values in hours if now <= t <= until and any(v is not None for v in values)]
-    traces = [[v for v in member if v is not None] for member in zip(*(values for _, values in ahead))]
-    peaks = [max(trace) for trace in traces if trace]
+    peaks = peaks_within(dict(ahead), now, until)
     return (known, ahead[-1][0], peaks) if peaks else None
 
 
-def flood_chance(out: Path, lid: str, alerts: list[dict], now: datetime) -> dict | None:
+def chance_rows(out: Path) -> list[dict]:
+    """The ledger of the chance of flood (score_gauges.py): one row per gauge and day, with what happened."""
+    path = out / "scores" / "flood_chance.csv"
+    if not path.exists():
+        return []
+    with path.open() as f:
+        return list(csv.DictReader(f))
+
+
+def chance_bin(chance: float) -> int:
+    """Which range of CHANCE_BINS a chance falls in."""
+    return next(k for k, (edge, _) in enumerate(CHANCE_BINS) if chance <= edge)
+
+
+def chance_record(rows: list[dict], chance: float) -> str:
+    """What the ledger says of the range a chance falls in: how often the river reached the stage on the
+    gauge-days the page gave a chance in that range, or how few such days there are yet."""
+    k = chance_bin(chance)
+    mine = [r for r in rows if chance_bin(int(r["reaching"]) / int(r["members"])) == k]
+    label = CHANCE_BINS[k][1]
+    if len(mine) < MIN_CHANCE_DAYS:
+        return f"The page gave {label} on {len(mine)} gauge-days so far, too few to test."
+    return f"Of {len(mine)} gauge-days the page gave {label}, the river reached it on {sum(int(r['flooded']) for r in mine)}."
+
+
+def chance_tested(rows: list[dict]) -> dict | None:
+    """The Lab's test of the chance of flood: a reliability table over its ranges, its Brier score beside that
+    of always giving the overall share, and what followed the official forecast's yes and no. None with no row."""
+    if not rows:
+        return None
+    pairs = [(int(r["reaching"]) / int(r["members"]), int(r["flooded"])) for r in rows]
+    base = sum(y for _, y in pairs) / len(pairs)
+    brier = sum((p - y) ** 2 for p, y in pairs) / len(pairs)
+    lines = []
+    for k, (_, label) in enumerate(CHANCE_BINS):
+        mine = [y for p, y in pairs if chance_bin(p) == k]
+        share = f"{sum(mine) / len(mine):.0%}" if mine else "–"
+        lines.append(
+            {
+                "cells": [label, f"{len(mine):,}", str(sum(mine)), share],
+                "thin": len(mine) < MIN_CHANCE_DAYS,
+                "lid": None,
+            }
+        )
+    said = {flag: [int(r["flooded"]) for r in rows if r["official"] == flag] for flag in ("1", "0")}
+    official = [
+        {
+            "cells": [label, f"{len(said[flag]):,}", str(sum(said[flag]))],
+            "thin": len(said[flag]) < MIN_CHANCE_DAYS,
+            "lid": None,
+        }
+        for flag, label in (("1", "Forecast reached the stage"), ("0", "Forecast stayed below it"))
+    ]
+    return {
+        "product": "gauges-chance",
+        "label": "Chance of flood, tested",
+        "note": (
+            f"Each day at 12Z, at each gauge, the share of HEFS members whose peak reaches minor flood (the lowest "
+            f"stage the gauge has a flow for, without one) in the next {FLOOD_DAYS} days, as the page showed it, "
+            f"against whether the observed stage reached it in those days: {len(pairs):,} gauge-days, "
+            f"{sum(y for _, y in pairs)} of them flooded ({base:.1%}). A reliable chance floods as often as it says. "
+            f"Brier score {brier:.4f}, against {base * (1 - base):.4f} for giving {base:.1%} every day; lower is "
+            f"better. One flood counts on each of the {FLOOD_DAYS} days before it, so the gauge-days are not "
+            f"independent. A range with under {MIN_CHANCE_DAYS} gauge-days is dimmed."
+        ),
+        "tables": [
+            {
+                "label": "HEFS chance",
+                "note": "",
+                "columns": ["Chance the page gave", "Gauge-days", "Flooded", "Observed share"],
+                "rows": lines,
+            },
+            {
+                "label": "NWS official forecast",
+                "note": "The newest official forecast known by 12Z, over the hours it covers of the same days.",
+                "columns": ["What it said", "Gauge-days", "Flooded"],
+                "rows": official,
+            },
+        ],
+        "x": [],
+        "x_label": "",
+        "chart": None,
+    }
+
+
+def flood_chance(
+    out: Path, lid: str, alerts: list[dict], now: datetime, record: list[dict] | None = None
+) -> dict | None:
     """How likely each flood category is at a gauge, from its newest hourly HEFS file: the share of members whose
     peak, in the FLOOD_DAYS days after `now`, reaches the category's flow. Returned as one
     tile in the weather tiles' shape, about the minor category (the lowest the gauge has, without one), and
@@ -524,7 +614,7 @@ def flood_chance(out: Path, lid: str, alerts: list[dict], now: datetime) -> dict
         return None
     known, until, peaks = found
     counts = {a["label"]: sum(peak >= a["cfs"] for peak in peaks) for a in levels}
-    main = "Minor" if "Minor" in counts else levels[0]["label"]
+    main = (main_category(alerts) or levels[0])["label"]
     half = lambda label: 2 * counts.get(label, 0) >= len(peaks)
     stamp = lambda t: f"{t:%b} {t.day} {t:%HZ}"
     what = f"{main.lower()} {'stage' if main == 'Action' else 'flood'}"
@@ -539,7 +629,8 @@ def flood_chance(out: Path, lid: str, alerts: list[dict], now: datetime) -> dict
                 "value": f"{counts[main] / len(peaks):.0%}",
                 "note": f"HEFS hourly archived {stamp(known)}, members that reach each category by {by}: "
                 + " · ".join(f"{label.lower()} {n} of {len(peaks)}" for label, n in counts.items())
-                + ". A raw count of ensemble members, not scored yet.",
+                + ". A raw count of ensemble members. "
+                + chance_record(record or [], counts[main] / len(peaks)),
                 "flag": "danger" if half("Moderate") else "warn" if half("Minor") else None,
             }
         ],
@@ -594,7 +685,7 @@ def board(gauges: list[dict]) -> dict:
         "rising it is the forecast's last hour and the river is still rising there. The ensemble peak is the 5 to "
         f"95% range of the HEFS members' peaks over the next {FLOOD_DAYS} days, each flow read as a stage on the "
         "gauge's rating curve (\">\" past the curve's top). The chance is the share "
-        f"of HEFS ensemble members that reach the category within {FLOOD_DAYS} days: a raw count, not scored yet. "
+        f"of HEFS ensemble members that reach the category within {FLOOD_DAYS} days: a raw count, tested in the Lab. "
         f"{n - len(near)} of {n} gauges are not listed: no category reached and no member reaching flood.",
         "columns": [
             "Gauge",
@@ -1433,6 +1524,7 @@ def build(out: Path, now: datetime) -> dict:
     gauges = []  # what board() reads, per gauge
     flood_rows = peak_rows(out)
     hourly = hourly_rows(out)
+    chances = chance_rows(out)
     scored_hours = Counter(r["lid"] for r in hourly if r["product"] == "hefs")
     for lid, (name, lat, lon) in RESERVOIRS.items():
         files = list((out / "hefs_daily" / lid).glob("*.gz")) if (out / "hefs_daily" / lid).is_dir() else []
@@ -1489,7 +1581,7 @@ def build(out: Path, now: datetime) -> dict:
         live = live_latest(out, lid) or {}
         alerts = live.get("alerts", [])
         official = official_latest(out, lid)
-        flood = flood_chance(out, lid, alerts, now)
+        flood = flood_chance(out, lid, alerts, now, chances)
         rating = rating_latest(out, lid)
         peaks = member_peaks(out, lid, now)
         peak_at, peak, _, ends = peak_ahead(official, now) or (None, None, None, False)
@@ -1547,7 +1639,11 @@ def build(out: Path, now: datetime) -> dict:
         "featured": featured if featured and nearness[featured] > (0, 0) else None,
         "legend": {"items": STATUSES, "note": LEGEND_NOTE},
         "board": board(gauges),
-        "scores": {**scorecards(out, now), "peaks": peaks_table(flood_rows), "gauges": gauge_scores(hourly, now)},
+        "scores": {
+            **scorecards(out, now),
+            "peaks": peaks_table(flood_rows),
+            "gauges": [*gauge_scores(hourly, now), *filter(None, [chance_tested(chances)])],
+        },
     }
     (site / "index.json").write_text(json.dumps(index))
     field = ivt_page(out, now)

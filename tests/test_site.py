@@ -275,6 +275,77 @@ def test_a_gauge_with_few_rows_keeps_the_badge(tmp_path):
     assert not points["NVRC1"]["scored"]
 
 
+def chance_days(n: int, reaching: int, flooded: int, official: str = "0") -> list[dict]:
+    """`n` gauge-days of the chance ledger on which `reaching` of 10 members reached the stage; the river did on
+    the first `flooded` of them."""
+    return [
+        {
+            "lid": "GUEC1",
+            "members": "10",
+            "reaching": str(reaching),
+            "official": official,
+            "flooded": str(int(k < flooded)),
+        }
+        for k in range(n)
+    ]
+
+
+def test_reliability_bins_count_days_and_floods():
+    rows = (
+        chance_days(12, 0, 0) + chance_days(10, 3, 2) + chance_days(3, 10, 3, official="1") + chance_days(1, 5, 1, "")
+    )
+    found = site.chance_tested(rows)
+    assert found is not None and found["label"] == "Chance of flood, tested" and found["chart"] is None
+    chance, official = found["tables"]
+    assert [(r["cells"], r["thin"]) for r in chance["rows"]] == [
+        (["0%", "12", "0", "0%"], False),
+        (["1 to 10%", "0", "0", "–"], True),
+        (["11 to 50%", "11", "3", "27%"], False),  # 30% on ten days and 50% on one: the edge belongs to the range
+        (["51 to 90%", "0", "0", "–"], True),
+        (["over 90%", "3", "3", "100%"], True),  # under ten gauge-days
+    ]
+    assert [(r["cells"], r["thin"]) for r in official["rows"]] == [
+        (["Forecast reached the stage", "3", "3"], True),
+        (["Forecast stayed below it", "22", "2"], False),  # the day with no official forecast is in neither
+    ]
+    assert "26 gauge-days, 6 of them flooded (23.1%)" in found["note"] and site.chance_tested([]) is None
+
+
+def test_brier_of_a_base_rate_forecast():
+    base = site.chance_tested(chance_days(10, 2, 2))  # 20% every day, and 2 days of 10 flooded
+    assert base is not None and "Brier score 0.1600, against 0.1600 for giving 20.0% every day" in base["note"]
+    perfect = site.chance_tested(chance_days(2, 10, 2) + chance_days(8, 0, 0))
+    assert perfect is not None and "Brier score 0.0000, against 0.1600" in perfect["note"]
+
+
+def test_the_tile_quotes_the_measured_share(tmp_path):
+    rows = chance_days(10, 3, 2) + chance_days(3, 10, 3)
+    assert site.chance_record(rows, 0.3) == "Of 10 gauge-days the page gave 11 to 50%, the river reached it on 2."
+    assert site.chance_record(rows, 0.95) == "The page gave over 90% on 3 gauge-days so far, too few to test."
+    assert site.chance_record(rows, 0.0) == "The page gave 0% on 0 gauge-days so far, too few to test."
+    hourly_hefs(tmp_path, "GUEC1", "20261118T034000Z", ["2026-11-18 05:00:00,1.5,0.1,0.1,0.1"])  # 1 of 4 reach minor
+    flood = site.flood_chance(tmp_path, "GUEC1", ALERTS, datetime(2026, 11, 18, 4, tzinfo=UTC), rows)
+    assert flood["tiles"][0]["note"].endswith(
+        "A raw count of ensemble members. Of 10 gauge-days the page gave 11 to 50%, the river reached it on 2."
+    )
+
+
+def test_the_tile_and_the_ledger_count_the_same_members(tmp_path):
+    hours = [f"2026-11-{18 + h // 24} {h % 24:02d}:00:00," for h in range(13, 200)]
+    top = {20: "1.5,0.1,0.1", 60: "0.1,1.2,0.1", 150: "0.1,0.1,9.9"}  # the third member peaks after the five days
+    hourly_hefs(
+        tmp_path, "GUEC1", "20261118T034000Z", [t + top.get(h, "0.1,0.1,0.1") for h, t in zip(range(13, 200), hours)]
+    )
+    now = datetime(2026, 11, 18, 12, tzinfo=UTC)
+    tile = site.flood_chance(tmp_path, "GUEC1", ALERTS, now)
+    (issue,) = score_gauges.hefs_issues(tmp_path, "GUEC1")
+    peaks = score_gauges.member_peaks(issue[1], now, now + timedelta(days=score_gauges.FLOOD_DAYS))
+    minor = score_gauges.main_category(ALERTS)
+    assert minor is not None and minor["label"] == "Minor" and peaks == [1500, 1200, 100]
+    assert tile["chance"] == sum(peak >= minor["cfs"] for peak in peaks) / len(peaks) == 2 / 3
+    assert score_gauges.main_category(ALERTS[:1]) == ALERTS[0] and score_gauges.main_category([]) is None
+
+
 def test_a_model_that_stopped_issuing_is_not_drawn(tmp_path):
     d = tmp_path / "forecasts" / "old_model" / "FOLC1"
     d.mkdir(parents=True)
@@ -515,7 +586,7 @@ def test_flood_chance_counts_members_by_their_peak(tmp_path):
         "label": "Chance of moderate flood",
         "value": "100%",
         "note": "HEFS hourly archived Nov 18 03Z, members that reach each category by Nov 18 05Z (Nov 17, 9 pm PST): "
-        "moderate 10 of 10. A raw count of ensemble members, not scored yet.",
+        "moderate 10 of 10. A raw count of ensemble members. The page gave over 90% on 0 gauge-days so far, too few to test.",
         "flag": "danger",
     }
     assert site.flood_chance(tmp_path, "GUEC1", [ALERTS[-1]], now) is None  # no category has a flow
@@ -1058,7 +1129,9 @@ def test_summary_of_a_gauge_above_major(tmp_path):
 def test_the_chance_tile_says_it_is_a_raw_count(tmp_path):
     hourly_hefs(tmp_path, "GUEC1", "20261118T034000Z", ["2026-11-18 05:00:00,1.5,0.1"])
     flood = site.flood_chance(tmp_path, "GUEC1", ALERTS, datetime(2026, 11, 18, 4, tzinfo=UTC))
-    assert flood["tiles"][0]["note"].endswith("moderate 0 of 2. A raw count of ensemble members, not scored yet.")
+    assert flood["tiles"][0]["note"].endswith(
+        "moderate 0 of 2. A raw count of ensemble members. The page gave 11 to 50% on 0 gauge-days so far, too few to test."
+    )
     assert flood["sentence"] == "1 of 2 HEFS ensemble members reaches minor flood by Nov 18 05Z (Nov 17, 9 pm PST)."
 
 

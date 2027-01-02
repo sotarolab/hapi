@@ -80,7 +80,7 @@ sequenceDiagram
   F->>D: ivt_gfs/, synoptic_gfs/ (a forecast cycle only when NOAA has posted a new one)
   S->>D: cdec_inflow/ refreshed, scores/inflow_daily.csv rewritten
   L->>D: live/(point).json rewritten (hourly flow, flood categories), gauge_obs/ appended, nwps_rating/ (a curve only when it changed)
-  G->>D: scores/flood_peaks.csv rewritten, scores/flow_hourly/(day).csv for the last 3 days (after live.py, so it has the hour's readings)
+  G->>D: scores/flood_peaks.csv rewritten, scores/flow_hourly/(day).csv for the last 3 days, scores/flood_chance.csv extended (after live.py, so it has the hour's readings)
   B->>D: site/index.json, site/points/(point).json, site/ivt.json rewritten
   Note over A,D: one commit per run; a run that changes nothing commits nothing
 ```
@@ -132,7 +132,7 @@ flowchart TB
 | `forecasts/<model>/<point>/` | caudal | Model quantile forecasts, one file per issue. 21 files of the 2026-11-18 issue were written twice that day, before their first forecast day; `provenance.py` lists them and fails on any other |
 | `forcing/` | caudal | The daily forcing each issue used, extended run by run |
 | `models/` | caudal | The checkpoint each model product loads when it issues |
-| `scores/` | `score.py`, `score_gauges.py` | `inflow_daily.csv`: one row per scored forecast day, product, point and lead. `flood_peaks.csv`: one row per finished flood at a gauge, product and lead. `flow_hourly/<day>.csv`: one row per gauge, valid hour, lead and product; a day older than 3 days is final |
+| `scores/` | `score.py`, `score_gauges.py` | `inflow_daily.csv`: one row per scored forecast day, product, point and lead. `flood_peaks.csv`: one row per finished flood at a gauge, product and lead. `flow_hourly/<day>.csv`: one row per gauge, valid hour, lead and product; a day older than 3 days is final. `flood_chance.csv`: one row per gauge and day, the chance of flood the page gave and whether the river flooded; a row is written once |
 | `live/` | `live.py` | The week's hourly flow per point and each gauge's flood categories in cfs |
 | `gauge_obs/` | `live.py` | The gauges' observed flow and stage for good, one file per gauge and day; each value as first seen and every revision |
 | `reservoir_ops/` | `live.py` | The week's hourly outflow and storage and the newest top of conservation per reservoir, from CDEC sensors 23, 15 and 94; rewritten every run, CDEC keeps the history |
@@ -166,7 +166,7 @@ pane, for instance, draws whatever tiles and series `site.py` wrote, with their 
 | `ar_scale.py` | The atmospheric river scale of Ralph et al. (2019) on hourly IVT |
 | `contract.py` | The rules a model forecast file and its manifest meet, and their check |
 | `score.py` | Observations, fair CRPS, one quantile score for every product, 90% coverage, persistence and climatology baselines, leads 1 to 14 |
-| `score_gauges.py` | The gauges' observed record as hourly medians, the finished floods in it, and each forecast's peak beside the observed one at 6, 24, 72 and 120 hours ahead; and every product's score hour by hour against persistence, at leads of 1 to 120 hours |
+| `score_gauges.py` | The gauges' observed record as hourly medians, the finished floods in it, and each forecast's peak beside the observed one at 6, 24, 72 and 120 hours ahead; and every product's score hour by hour against persistence, at leads of 1 to 120 hours; and the chance of flood of each day beside what the river did |
 | `retro.py` | Past HEFS issues from CNRFC's dated archive into a hindcast folder that `score.py` scores unchanged |
 | `live.py` | Hourly flow and flood categories, read off the NWS rating curve; the curve itself, archived when it changes |
 | `site.py` | Everything the page shows, as data: the fans, the tiles, a gauge's chance of flood, each point's colour on the map and the legend, the board of gauges nearest to flooding, a gauge's earlier official forecasts (the newest 12 issues of the last 7 days), the gauge the page opens on, the scorecards and HEFS against each model |
@@ -268,12 +268,15 @@ it predicts; a hindcast has no such proof. The hindcast folder is ignored by git
 - **The chance of flood is a count of HEFS members, not a calibrated probability.** It is the share of the
   newest hourly HEFS file's members that reach a category's flow in the five days after the page was built,
   about the span of the NWS official forecast; the file itself runs thirty days and a new one comes once or
-  twice a day. It is not scored yet (issue #13), and a gauge whose categories lie above its rating curve has none.
+  twice a day. `score_gauges.py` tests it: each day at 12Z the count is set beside whether the river reached the
+  stage in the five days, and the Lab gives the share that flooded in each range of the chance. One flood counts
+  on each of the five days before it, so those gauge-days are not independent and the table needs many floods
+  before it says much. The official forecast beside it covers about 111 hours of the 120. A gauge whose
+  categories lie above its rating curve has no chance.
 - **Site address.** The page is served under the repository name, so a rename changes it.
 
 ## Not built yet
 
-- Testing the chance of flood against what happened.
 - Scoring HEFS against the flow it forecasts at the regulated basins (issue #30).
 - An interval on the reservoirs' ratio of a model's score to HEFS's; the gauges' tables have one.
 - The `MODEL.json` manifest itself, which caudal writes; hapi already reads it.
