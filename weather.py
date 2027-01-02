@@ -3,7 +3,7 @@ four models, temperature, snowfall, snow depth, wind gusts and soil moisture whe
 integrated vapor transport (IVT) computed from GFS winds and humidity on pressure levels.
 Source: Open-Meteo (no key). One derived file per point and run, data/weather/<point>/<UTC time>.gz;
 site.py turns the newest into the page's weather panel and the atmospheric river scale.
-At a gauge, one more request asks for the rain at the points basins.py chose inside its basin; the file keeps
+At a point with a basin, one more request asks for the rain at the points basins.py chose inside it; the file keeps
 every point's answer and their mean, the basin rain the page shows.
 
 Run: python weather.py [out_dir]   (default: data/)

@@ -22,7 +22,7 @@ from basins import BASINS
 from contract import check_forecast, read_manifest
 from ivt_field import load as load_ivt
 from live import CATEGORIES, rating_latest, rating_stage
-from points import GAUGES, RESERVOIRS
+from points import BELOW_DAM, GAUGES, RESERVOIRS
 from score import LEADS, LEVELS, NOISY, SCORED, percentiles, read_hefs, read_hefs_hourly, read_obs
 from score_gauges import FLOOD_DAYS, known_before, main_category
 from score_gauges import member_peaks as peaks_within
@@ -848,6 +848,22 @@ def weather_window(out: Path, lid: str) -> tuple[Path, dict] | None:
     return files[-1], merged
 
 
+def basin_note(lid: str, basin: dict) -> str:
+    """What the basin rain of a point is the mean over. A reservoir's basin is taken at the USGS gauge below its
+    dam, so its sentence names that gauge and sets the outline's area beside the one USGS publishes there."""
+    spread = f" Basin rain is the mean of {len(basin['samples'])} points spread over the {basin['area_sq_mi']:,} "
+    if lid not in BELOW_DAM:
+        return (
+            spread
+            + "square mile basin above the gauge, as the USGS NLDI outlines it; the other panels are at the gauge."
+        )
+    usgs, name = BELOW_DAM[lid]
+    return (
+        spread + f"square mile basin above {name} (USGS {usgs}), the gauge below the dam, as the USGS NLDI outlines "
+        f"it; USGS publishes {basin['published_sq_mi']:,} square miles there. The other panels are at the dam."
+    )
+
+
 def weather_latest(out: Path, lid: str, gauge: bool = False) -> dict | None:
     """The weather panel for a point, ready to draw: tiles and chart series with their labels, units and
     colours (names of the page's CSS tokens). The page draws whatever is here, so changing what it says or
@@ -894,7 +910,7 @@ def weather_latest(out: Path, lid: str, gauge: bool = False) -> dict | None:
     total = lambda group: {
         m: sum(x for x in v[start:] if x is not None) for m, v in group.items() if None not in v[start:]
     }
-    # At a gauge the rain is the mean over its basin (weather.py, basin_rain). A point with no sample points, a
+    # The rain is the mean over the point's basin (weather.py, basin_rain). A point with no sample points, a
     # file saved before they were asked for and a cycle whose sample request failed show the rain at the point.
     precip = convert("basin_precip_mm", lambda x: x / 25.4)  # inches
     basin = BASINS.get(lid) if total(precip) else None
@@ -1020,12 +1036,7 @@ def weather_latest(out: Path, lid: str, gauge: bool = False) -> dict | None:
         "note": "Open-Meteo forecasts: GFS, ECMWF IFS, ICON, NBM. IVT from GFS winds and humidity, 1000 to 300 hPa; "
         "AR scale after Ralph et al. (2019), on hourly IVT. Past hours show each model's newest archived value "
         f"for that hour. Hours are UTC; fetched {issue_hour[:10]} {p.stem[9:11]}:{p.stem[11:13]}Z."
-        + (
-            f" Basin rain is the mean of {len(basin['samples'])} points spread over the {basin['area_sq_mi']:,} "
-            "square mile basin above the gauge, as the USGS NLDI outlines it; the other panels are at the gauge."
-            if basin
-            else ""
-        ),
+        + (basin_note(lid, basin) if basin else ""),
     }
 
 
