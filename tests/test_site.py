@@ -471,9 +471,22 @@ def test_a_reservoir_keeps_every_panel(tmp_path):
     assert [t["label"].split(",")[0] for t in got["tiles"]] == ["AR scale", "Precip through Nov 17", "Freezing level"]
 
 
-def test_a_point_without_samples_keeps_point_rain(tmp_path):
+def test_a_reservoir_shows_basin_rain_and_names_its_gauge(tmp_path):
+    weather_file(tmp_path, "FOLC1", basin_precip_mm={"GFS": [25.4 / 48] * 48})
+    panel = site.weather_latest(tmp_path, "FOLC1")
+    assert panel["tiles"][1]["label"] == "Basin rain through Nov 17, GFS" and panel["tiles"][1]["value"] == "1.00 in"
+    assert panel["charts"][0]["label"] == "Basin rain"
+    basin = site.BASINS["FOLC1"]
+    assert f"over the {basin['area_sq_mi']:,} square mile basin above American River below Folsom Dam" in panel["note"]
+    assert "(USGS 11446220), the gauge below the dam" in panel["note"]
+    assert f"USGS publishes {basin['published_sq_mi']:,} square miles there" in panel["note"]
+    assert panel["note"].endswith("The other panels are at the dam.")
+
+
+def test_a_point_without_samples_keeps_point_rain(tmp_path, monkeypatch):
+    monkeypatch.delitem(site.BASINS, "FOLC1")  # a point that basins.json does not hold
     weather_file(tmp_path, "GUEC1")  # a gauge's file from before the sample points were asked for
-    weather_file(tmp_path, "FOLC1", basin_precip_mm={"GFS": [25.4] * 48})  # a reservoir has no basin in basins.json
+    weather_file(tmp_path, "FOLC1", basin_precip_mm={"GFS": [25.4] * 48})
     weather_file(tmp_path, "HEAC1", basin_precip_mm={"GFS": [25.4] * 47 + [None]})  # the basin mean stops short
     for lid in ("GUEC1", "FOLC1", "HEAC1"):
         panel = site.weather_latest(tmp_path, lid)

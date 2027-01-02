@@ -13,6 +13,19 @@ RESERVOIRS = {
     "NDPC1": ("Don Pedro", 37.702, -120.421), "CEGC1": ("Trinity", 40.801, -122.762),
     "INVC1": ("Indian Valley", 39.083, -122.533),
 }
+# The USGS gauge below each dam, by id and name: basins.py takes a reservoir's basin at it, because the USGS
+# network service has no outline for a dam and snaps a dam's position to the wrong stream.
+BELOW_DAM = {
+    "LAMC1": ("11462000", "East Fork Russian River near Ukiah"), "ORDC1": ("11407000", "Feather River at Oroville"),
+    "SHDC1": ("11370500", "Sacramento River at Keswick"), "FOLC1": ("11446220", "American River below Folsom Dam"),
+    "NBBC1": ("11413520", "North Yuba River below New Bullards Bar Dam"),
+    "NMSC1": ("11299500", "Stanislaus River below Melones Powerhouse"),
+    "FRAC1": ("11251000", "San Joaquin River below Friant"), "EXQC1": ("11270000", "Merced River at Exchequer"),
+    "ISAC1": ("11191000", "Kern River below Isabella Dam"), "TMDC1": ("11210950", "Kaweah River below Terminus Dam"),
+    "SCSC1": ("11204900", "Tule River below Success Dam"), "WSDC1": ("11465000", "Dry Creek below Warm Springs Dam"),
+    "NDPC1": ("11289650", "Tuolumne River below La Grange Dam"), "CEGC1": ("11525500", "Trinity River at Lewiston"),
+    "INVC1": ("11451300", "North Fork Cache Creek near Clearlake Oaks"),
+}
 GAUGES = {
     "HOPC1": ("Russian River near Hopland", 39.027, -123.131, "11462500"),
     "HEAC1": ("Russian River near Healdsburg", 38.613, -122.836, "11464000"),
