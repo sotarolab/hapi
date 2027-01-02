@@ -187,6 +187,51 @@ def test_a_gauge_rain_tile_is_the_basin_mean(tmp_path):
     assert f"the mean of {len(basin['samples'])} points spread over the {basin['area_sq_mi']:,} square" in panel["note"]
 
 
+EVERY = {  # the other variables of a weather file, 48 hours each; the freezing level is 1,000 m
+    "freezing_m": {"GFS": [1000.0] * 48},
+    "temperature_c": {"GFS": [10.0] * 48},
+    "snow_depth_m": {"GFS": [0.0] * 48},
+    "snowfall_cm": {"GFS": [0.0] * 48},
+    "soil_m3m3": {"0 to 7 cm": [0.3] * 48},
+    "gust_kmh": {"GFS": [20.0] * 48},
+}
+samples_at = lambda *metres: [{"lat": 38.5, "lon": -123.0, "elevation_m": m, "precip_mm": {}} for m in metres]
+panels = lambda w: ([c["id"] for c in w["charts"]], [c["id"] for c in w["charts"] if c["open"]])
+
+
+def test_a_gauge_has_three_weather_panels(tmp_path):
+    weather_file(tmp_path, "GUEC1", **EVERY, basin_samples=samples_at(50.0, 900.0))  # a basin under the 1,000 m
+    got = site.weather_latest(tmp_path, "GUEC1", gauge=True)
+    assert panels(got) == (["precip", "ivt", "soil"], ["precip", "ivt", "soil"])  # no temperature, snow or gusts
+    assert [t["label"].split(",")[0] for t in got["tiles"]] == ["AR scale", "Precip through Nov 17"]
+    site.build(tmp_path, datetime(2026, 11, 16, 1, tzinfo=UTC))
+    built = json.loads((tmp_path / "site" / "points" / "GUEC1.json").read_text())["weather"]
+    assert panels(built) == panels(got)
+
+
+def test_freezing_level_shows_only_where_the_basin_reaches_it(tmp_path):
+    has = lambda w: ("freezing" in panels(w)[0], any(t["label"].startswith("Freezing level") for t in w["tiles"]))
+    weather_file(tmp_path, "GUEC1", **EVERY, basin_samples=samples_at(50.0, 1200.0))  # a ridge above the 1,000 m
+    reached = site.weather_latest(tmp_path, "GUEC1", gauge=True)
+    assert has(reached) == (True, True) and "freezing" not in panels(reached)[1]  # offered, not in view
+    assert reached["tiles"][-1]["value"] == "3,280 to 3,280 ft"
+    weather_file(tmp_path, "HOPC1", **EVERY, basin_samples=samples_at(50.0, 999.0))  # every point below it
+    assert has(site.weather_latest(tmp_path, "HOPC1", gauge=True)) == (False, False)
+    weather_file(tmp_path, "HEAC1", **EVERY)  # no sample points: nothing says the basin reaches it
+    assert has(site.weather_latest(tmp_path, "HEAC1", gauge=True)) == (False, False)
+
+
+def test_a_reservoir_keeps_every_panel(tmp_path):
+    weather_file(tmp_path, "FOLC1", **EVERY)
+    site.build(tmp_path, datetime(2026, 11, 16, 1, tzinfo=UTC))
+    got = json.loads((tmp_path / "site" / "points" / "FOLC1.json").read_text())["weather"]
+    assert panels(got) == (
+        ["precip", "ivt", "freezing", "temperature", "snow", "soil", "gusts"],
+        ["precip", "ivt", "temperature"],
+    )
+    assert [t["label"].split(",")[0] for t in got["tiles"]] == ["AR scale", "Precip through Nov 17", "Freezing level"]
+
+
 def test_a_point_without_samples_keeps_point_rain(tmp_path):
     weather_file(tmp_path, "GUEC1")  # a gauge's file from before the sample points were asked for
     weather_file(tmp_path, "FOLC1", basin_precip_mm={"GFS": [25.4] * 48})  # a reservoir has no basin in basins.json

@@ -93,6 +93,12 @@ LEGEND_NOTE = (
 # The colour steps of the IVT map: the peak-IVT thresholds of the AR scale (ar_scale.py), from the floor of AR
 # conditions up. Below the first step the map shows nothing.
 IVT_STEPS = [(250, "#3f73d8"), (500, "#35b3a0"), (750, "#f1c642"), (1000, "#f08a3c"), (1250, "#e2457c")]
+GAUGE_PANELS = ("precip", "ivt", "soil")  # a gauge's weather charts, all in view: what drives the river there
+OPEN_PANELS = (
+    "precip",
+    "ivt",
+    "temperature",
+)  # of a reservoir's seven charts, the ones in view before the reader picks
 SOIL_COLOURS = ["--cool", "--ml", "--warn"]  # soil layers, in the order the files list them
 WEATHER_COLOURS = {
     "GFS": "--cool",
@@ -622,11 +628,12 @@ def weather_window(out: Path, lid: str) -> tuple[Path, dict] | None:
     return files[-1], merged
 
 
-def weather_latest(out: Path, lid: str) -> dict | None:
+def weather_latest(out: Path, lid: str, gauge: bool = False) -> dict | None:
     """The weather panel for a point, ready to draw: tiles and chart series with their labels, units and
     colours (names of the page's CSS tokens). The page draws whatever is here, so changing what it says or
     shows is an edit to this function. The charts cover the past week and the forecast (weather_window);
-    the tiles, the AR scale and the running totals start at the newest file's issue hour."""
+    the tiles, the AR scale and the running totals start at the newest file's issue hour. A reservoir has
+    every chart; a `gauge` has GAUGE_PANELS, and the freezing level only where its basin reaches it."""
     found = weather_window(out, lid)
     if found is None:
         return None
@@ -687,9 +694,15 @@ def weather_latest(out: Path, lid: str) -> dict | None:
         )
 
     freezing = convert("freezing_m", lambda x: round(x * 3.28084, -1))  # feet
+    # At a gauge the freezing level is shown only where rain could fall as snow in the basin: where its lowest
+    # level of 72 hours is below the highest sample point. The sample points are in the newest file alone.
+    heights = [s.get("elevation_m") for s in json.loads(gzip.decompress(p.read_bytes())).get("basin_samples", [])]
+    top_ft = max((h * 3.28084 for h in heights if h is not None), default=None)
+    snow_line = not gauge
     for m, v in freezing.items():
         soon = [x for x in v[start : start + 72] if x is not None]
-        if soon:
+        snow_line = snow_line or bool(soon and top_ft is not None and min(soon) < top_ft)
+        if soon and snow_line:
             tiles.append(
                 {
                     "label": "Freezing level, next 72 h",
@@ -779,7 +792,11 @@ def weather_latest(out: Path, lid: str) -> dict | None:
         "issued": p.stem,
         "times": times,
         "tiles": tiles,
-        "charts": [c for c in charts if c["series"]],
+        "charts": [
+            {**c, "open": c["id"] in (GAUGE_PANELS if gauge else OPEN_PANELS)}
+            for c in charts
+            if c["series"] and (not gauge or c["id"] in GAUGE_PANELS or (c["id"] == "freezing" and snow_line))
+        ],
         "note": "Open-Meteo forecasts: GFS, ECMWF IFS, ICON, NBM. IVT from GFS winds and humidity, 1000 to 300 hPa; "
         "AR scale after Ralph et al. (2019), on hourly IVT. Past hours show each model's newest archived value "
         f"for that hour. Hours are UTC; fetched {issue_hour[:10]} {p.stem[9:11]}:{p.stem[11:13]}Z."
@@ -1074,7 +1091,7 @@ def build(out: Path, now: datetime) -> dict:
                     ),
                     "models": models_latest(out, lid, now),
                     "official": official,
-                    "weather": weather_latest(out, lid),
+                    "weather": weather_latest(out, lid, gauge=True),
                     "live": {k: v for k, v in live.items() if k != "alerts"} or None,
                     "alerts": alerts,
                     "flood": flood,

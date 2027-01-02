@@ -30,6 +30,8 @@ export interface WeatherTile { label: string; value: string; note: string; flag:
 export interface WeatherSeries { label: string; colour: string; values: (number | null)[] }
 export interface WeatherChart {
   id: string
+  /** In view before the reader picks (site.py, weather_latest); absent in files built before it. */
+  open?: boolean
   label: string
   unit: string
   digits: number

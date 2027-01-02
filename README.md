@@ -101,6 +101,8 @@ computed from GFS winds and humidity on pressure levels. `ar_scale.py` grades th
 scale of Ralph et al. (2019). At a gauge the rain on the page is the mean over its basin: `basins.py` (run by hand when
 the gauges change) takes each basin's outline from the USGS NLDI and writes its area and up to 9 points inside
 it to `basins.json`, and `weather.py` asks for the rain at those points. A reservoir shows the rain at the dam.
+A gauge's page has three weather charts, basin rain, IVT and soil moisture, and the freezing level where its
+lowest value of the next 72 hours is below the highest of the basin's points; a reservoir has all seven.
 
 IVT field: `ivt_field.py` runs with the archive and saves the GFS forecast of IVT over the northeast Pacific
 (20 to 55 N, 170 to 110 W, 1 degree) as two components, one file per forecast cycle under `data/ivt_gfs/`:
