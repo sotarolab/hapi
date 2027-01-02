@@ -8,6 +8,8 @@ from test_score import (
     test_score_one_forecast_day as make_fixture,  # builds obs, a HEFS file and a model forecast in tmp_path
 )
 
+from live import rating_flow
+
 spec = importlib.util.spec_from_file_location("site_builder", Path(__file__).parent.parent / "site.py")
 assert spec is not None and spec.loader is not None
 site = importlib.util.module_from_spec(spec)
@@ -252,7 +254,12 @@ def test_gauge_page_carries_the_newest_hourly_model_forecast(tmp_path):
     ]
     # built at 07Z: the 07Z value is an hour already here, so the fan starts at 08Z
     assert model["issued"] == "2026-11-18T06Z" and model["dates"] == ["2026-11-18T08:00Z"]
-    assert model["q50"] == [1050] and model["first"] == "next hour"
+    assert model["q50"] == [1050] and model["tile"] == {  # the tile's words are the first hour ahead
+        "label": f"{site.model_label('quantile_flow_hourly_v1_s0')}, next hour",
+        "value": "1,050 cfs",
+        "note": "5-95%: 950 to 1,200 · issued 2026-11-18T06Z",
+        "flag": None,
+    }
 
 
 ALERTS = [
@@ -343,6 +350,87 @@ def official_peak(folder: Path, lid: str, peak_ft: float, now_ft: float | None =
     (folder / "nwps_forecast" / lid / "20261118T034000Z.gz").write_bytes(gzip.compress(json.dumps(body).encode()))
 
 
+def test_rating_stage_inverts_rating_flow():
+    rating = [[2.0, 100], [4.0, 500], [10.0, 5000]]
+    for stage in (2.0, 3.0, 4.0, 7.3, 10.0):  # at the curve's points and between them
+        flow = rating_flow([(s, f) for s, f in rating], stage)
+        assert flow is not None and abs(site.rating_stage(rating, flow) - stage) < 0.01  # rating_flow rounds to 1 cfs
+    assert site.rating_stage(rating, 99) is None and site.rating_stage(rating, 5001) is None  # outside the curve
+    assert site.rating_stage([], 300) is None
+    assert site.rating_stage([[2.0, 100], [3.0, 100], [4.0, 200]], 100) in (
+        2.0,
+        3.0,
+    )  # a flat stretch: one of its stages
+
+
+def gauge_page(tmp_path, now, rating=None):
+    """GUEC1's page with an official forecast peaking at 33 ft at 06Z, the river at 30.2 ft and 450 cfs at
+    02:45Z, and five HEFS members peaking at 100 to 500 cfs; `rating` is its archived rating curve."""
+    official_peak(tmp_path, "GUEC1", 33.0, now_ft=30.2)
+    if rating:
+        body = json.dumps({"data": [{"stage": s, "flow": f} for s, f in rating]}).encode()
+        (tmp_path / "nwps_rating" / "GUEC1").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "nwps_rating" / "GUEC1" / "20261118T034000Z.gz").write_bytes(gzip.compress(body))
+    hourly_hefs(tmp_path, "GUEC1", "20261118T034000Z", [f"2026-11-18 {now.hour + 1:02d}:00:00,0.1,0.2,0.3,0.4,0.5"])
+    site.build(tmp_path, now)
+    return json.loads((tmp_path / "site" / "points" / "GUEC1.json").read_text())
+
+
+def test_a_gauge_leads_with_stage(tmp_path):
+    page = gauge_page(tmp_path, datetime(2026, 11, 18, 4, tzinfo=UTC), rating=[[1.0, 0], [31.0, 600]])
+    now, hefs, _ = page["tiles"]
+    assert (now["label"], now["value"]) == ("River now", "30.2 ft")
+    assert now["note"] == "450 cfs · above action stage · Nov 18 02:45Z (Nov 17, 6:45 pm PST)"
+    assert (hefs["label"], hefs["value"]) == ("HEFS peak, next 5 days", "16.0 ft")  # 300 cfs on a line of 20 cfs a ft
+    assert hefs["note"].startswith("300 cfs · 5-95% of 5 members' peaks: 6.0 to 26.0 ft · each at its own hour, by ")
+    assert "rating" not in page  # the curve is not sent to the page
+    # a curve that stops short of the highest peaks says so; one that stops short of the median leaves cfs
+    short = gauge_page(tmp_path, datetime(2026, 11, 18, 4, tzinfo=UTC), rating=[[1.5, 150], [5.0, 350]])
+    assert short["tiles"][1]["value"] == "4.1 ft"
+    assert "peaks: below 1.5 to above 5.0 ft · each" in short["tiles"][1]["note"]
+    none = gauge_page(tmp_path, datetime(2026, 11, 18, 4, tzinfo=UTC), rating=[[1.0, 0], [2.0, 250]])
+    assert none["tiles"][1]["value"] == "300 cfs" and "100 to 500 · each" in none["tiles"][1]["note"]
+
+
+def test_a_gauge_with_no_observed_stage_gives_the_river_in_cfs(tmp_path):
+    (tmp_path / "live").mkdir()
+    seen = {"times": ["2026-11-18T01:00:00Z", "2026-11-18T02:00:00Z"], "stage_ft": [None, None], "cfs": [12_345, None]}
+    (tmp_path / "live" / "GUEC1.json").write_text(json.dumps({"alerts": [], **seen}))
+    site.build(tmp_path, datetime(2026, 11, 18, 4, tzinfo=UTC))
+    tiles = json.loads((tmp_path / "site" / "points" / "GUEC1.json").read_text())["tiles"]
+    assert tiles == [
+        {"label": "River now", "value": "12.3K cfs", "note": "Nov 18 01Z (Nov 17, 5 pm PST)", "flag": None}
+    ]
+    assert json.loads((tmp_path / "site" / "points" / "HOPC1.json").read_text())["tiles"] == []  # nothing archived
+
+
+def test_the_official_peak_tile_has_its_stage_and_hour(tmp_path):
+    page = gauge_page(tmp_path, datetime(2026, 11, 18, 4, tzinfo=UTC))
+    peak = page["tiles"][-1]
+    assert (peak["label"], peak["value"], peak["flag"]) == ("NWS official peak", "33.0 ft", None)
+    assert peak["note"] == (
+        "Nov 18 06Z (Nov 17, 10 pm PST) · 3,300 cfs · above minor flood stage · issued Nov 18 03:00Z"
+    )
+    later = gauge_page(tmp_path, datetime(2026, 11, 18, 7, tzinfo=UTC))["tiles"][-1]  # the 33 ft hour is past
+    assert later["value"] == "1.0 ft" and "Nov 18 09Z (1 am PST)" in later["note"]
+    assert later["note"].endswith("below action stage · still rising at its last hour · issued Nov 18 03:00Z")
+
+
+def test_a_reservoir_keeps_its_tiles(tmp_path):
+    make_fixture(tmp_path)
+    (tmp_path / "live").mkdir()
+    live = {"source": "CDEC FOL, hourly", "times": ["2026-11-14T22:00Z", "2026-11-14T23:00Z"], "cfs": [640, None]}
+    (tmp_path / "live" / "FOLC1.json").write_text(json.dumps({**live, "stage_ft": None}))
+    site.build(tmp_path, datetime(2026, 11, 15, tzinfo=UTC))
+    fol = json.loads((tmp_path / "site" / "points" / "FOLC1.json").read_text())
+    day, cfs = fol["obs"][-1]
+    assert [(t["label"], t["value"], t["note"].split(" · ")[0]) for t in fol["tiles"]] == [
+        (f"Observed Nov {int(day[8:])}", f"{cfs:,.0f} cfs", "CDEC daily mean inflow"),
+        ("Hourly, Nov 14, 10 PM UTC", "640 cfs", "CDEC FOL, hourly"),
+        ("HEFS median, day 1", "1,000 cfs", fol["tiles"][-1]["note"].split(" · ")[0]),
+    ]
+
+
 def test_a_gauge_wears_the_category_its_official_forecast_reaches(tmp_path):
     official_peak(tmp_path, "GUEC1", 33.0)  # above minor (32 ft), below moderate (37 ft)
     official_peak(tmp_path, "HOPC1", 28.0)  # below action (29 ft)
@@ -423,7 +511,7 @@ def test_the_hefs_tile_of_a_reservoir_is_day_one(tmp_path):
     make_fixture(tmp_path)
     site.build(tmp_path, datetime(2026, 11, 15, tzinfo=UTC))
     fol = json.loads((tmp_path / "site" / "points" / "FOLC1.json").read_text())
-    tile, h = fol["hefs_tile"], fol["hefs"]
+    tile, h = fol["tiles"][-1], fol["hefs"]
     assert (tile["label"], tile["value"], tile["flag"]) == ("HEFS median, day 1", "1,000 cfs", None)
     assert tile["note"] == f"5-95%: {h['p05'][1]:,} to {h['p95'][1]:,} · issued {h['issued'][:8]}"
     assert site.hefs_tile(None) is None and site.hefs_tile({**h, "dates": h["dates"][:1]}) is None  # no day 1
@@ -453,7 +541,7 @@ def test_the_hefs_tile_of_a_gauge_is_the_ensemble_peak(tmp_path):
     assert site.flood_chance(tmp_path, "GUEC1", ALERTS, now)["sentence"].startswith("1 of 5 HEFS ensemble members")
     site.build(tmp_path, now)
     point = json.loads((tmp_path / "site" / "points" / "GUEC1.json").read_text())
-    assert point["hefs_tile"] == tile and point["hefs"]["dates"] == ["2026-11-18T05:00Z", "2026-11-24T05:00Z"]
+    assert point["tiles"] == [tile] and point["hefs"]["dates"] == ["2026-11-18T05:00Z", "2026-11-24T05:00Z"]
     assert site.member_peaks(tmp_path, "HOPC1", now) is None and site.hefs_tile(None, None) is None
 
 

@@ -18,8 +18,8 @@ export interface Point {
   status?: Status
 }
 export interface Fan { issued: string; dates: string[]; p05: number[]; p25: number[]; p50: number[]; p75: number[]; p95: number[] }
-/** `dates` holds days for a daily product and hours (ISO, UTC) for an hourly one; `first` is what site.py calls the first value. */
-export interface ModelFan { label?: string; issued: string; dates: string[]; first?: string; q05: number[]; q25: number[]; q50: number[]; q75: number[]; q95: number[] }
+/** `dates` holds days for a daily product and hours (ISO, UTC) for an hourly one; `tile` is the model's tile as site.py worded it. */
+export interface ModelFan { label?: string; issued: string; dates: string[]; tile?: WeatherTile; q05: number[]; q25: number[]; q50: number[]; q75: number[]; q95: number[] }
 /** The week's hourly observed flow live.py fetched; stage only at the gauges. */
 export interface Live { source: string; times: string[]; cfs: (number | null)[]; stage_ft: (number | null)[] | null }
 /** An NWS flood category of a gauge; cfs is null where the rating curve does not reach the stage. */
@@ -48,8 +48,8 @@ export interface PointData extends Point {
   obs: [string, number][]
   /** A reservoir's fan is daily (dates are days); a gauge's is hourly, after the build time (dates are hours). */
   hefs: Fan | null
-  /** The HEFS tile as site.py worded it (hefs_tile); absent in files built before it. */
-  hefs_tile?: WeatherTile | null
+  /** The point's flow tiles as site.py worded them (gauge_tiles, reservoir_tiles); absent in files built before it. */
+  tiles?: WeatherTile[]
   models: Record<string, ModelFan>
   official: Official | null
   /** Absent in files built before weather.py existed, null when nothing is archived for the point. */

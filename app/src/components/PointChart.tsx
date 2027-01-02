@@ -21,20 +21,8 @@ const when = (s: string) => (s.length > 10 ? Date.parse(s) / 1000 : noon(s))
 const HOUR = 1800, DAY = 43200  // how far, in seconds, a click may be from an hourly value and from a daily one
 
 const hourLabel = (t: string) => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', timeZone: 'UTC' })
-/** The newest hourly value of the live series, with its hour. */
-export function latest(live: { times: string[]; cfs: (number | null)[] }): { when: string; cfs: number } | null {
-  for (let i = live.cfs.length - 1; i >= 0; i--) if (live.cfs[i] != null) return { when: `${hourLabel(live.times[i])} UTC`, cfs: live.cfs[i]! }
-  return null
-}
 /** The time a readout prints: a chart here spans weeks, so the day comes with the hour. */
 export const whenUTC = (t: number) => `${hourLabel(new Date(t * 1000).toISOString())} UTC`
-/** Where a flow sits among the NWS flood categories: "above minor", "below action". */
-export function category(cfs: number | null, alerts: Alert[]): string | null {
-  const known = alerts.filter((a) => a.cfs != null)
-  if (cfs == null || !known.length) return null
-  const reached = known.filter((a) => cfs >= a.cfs!).at(-1)
-  return reached ? `above ${reached.label.toLowerCase()}` : `below ${known[0].label.toLowerCase()}`
-}
 const alertColour = (a: Alert) => css(a.label === 'Action' || a.label === 'Minor' ? '--warn' : '--danger')
 
 /** The point's chart in one of two views. Flow: observed daily flow with the week's hourly values, the HEFS

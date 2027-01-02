@@ -1,3 +1,5 @@
+import gzip
+import json
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -67,6 +69,30 @@ def test_alerts_read_flows_off_the_rating_curve():
     high = {"flood": {"categories": {"major": {"stage": 60, "flow": 90000}}}}
     assert live.alerts(high, RATING) == [{"label": "Major", "ft": 60, "cfs": None}]  # above the curve's top
     assert live.alerts({"flood": None}, RATING) == []
+
+
+def test_a_rating_curve_is_archived_when_it_changes(tmp_path, monkeypatch):
+    observed = {"primaryUnits": "ft", "secondaryUnits": "cfs", "data": [
+        {"validTime": "2026-11-18T01:00:00Z", "primary": 3.0, "secondary": 250}
+    ]}  # fmt: skip
+    rating = {"flowUnits": "cfs", "data": [{"stage": 2.0, "flow": 100}, {"stage": 4.0, "flow": 500}]}
+    answers = {"/stageflow/observed": observed, "/ratings": rating}
+    body = lambda url: next((v for k, v in answers.items() if url.endswith(k)), {"flood": {"categories": {}}})
+    monkeypatch.setattr(live, "fetch", lambda url, *a, **k: json.dumps(body(url)).encode())
+    monkeypatch.setattr(live, "INFLOW", {})
+    monkeypatch.setattr(live, "FLOOD", ["GUEC1"])
+    saved = lambda: sorted((tmp_path / "nwps_rating" / "GUEC1").glob("*.gz"))
+    for hour in (3, 4):  # the same curve on two runs is one file
+        assert live.update_live(tmp_path, datetime(2026, 11, 18, hour, tzinfo=UTC)) == 0
+    assert [p.name for p in saved()] == ["20261118T030000Z.gz"]
+    assert json.loads(gzip.decompress(saved()[0].read_bytes())) == rating  # as NWS gave it, units and all
+    assert "rating" not in json.loads((tmp_path / "live" / "GUEC1.json").read_text())  # the hourly file stays small
+    rating["data"][1]["flow"] = 550  # NWS shifts the curve: a second file, the first untouched
+    live.update_live(tmp_path, datetime(2026, 11, 18, 5, tzinfo=UTC))
+    assert [p.name for p in saved()] == ["20261118T030000Z.gz", "20261118T050000Z.gz"]
+    rating["data"] = []  # an answer with no curve is not archived
+    live.update_live(tmp_path, datetime(2026, 11, 18, 6, tzinfo=UTC))
+    assert len(saved()) == 2
 
 
 def test_gauge_record_appends_and_never_shrinks(tmp_path):

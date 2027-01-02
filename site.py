@@ -150,19 +150,54 @@ def flow_text(cfs: float) -> str:
     return f"{cfs:,.0f}" if cfs < 10_000 else f"{cfs / 1000:.{0 if cfs >= 100_000 else 1}f}K"
 
 
-def hefs_tile(hefs: dict | None, peaks: tuple[datetime, datetime, list[float]] | None = None) -> dict | None:
+def rating_stage(rating: list, flow: float) -> float | None:
+    """Stage at a flow by linear interpolation in a gauge's rating curve (pairs of stage and flow), the
+    inverse of live.rating_flow; None outside the curve."""
+    below = [p for p in rating if p[1] <= flow]
+    above = [p for p in rating if p[1] >= flow]
+    if not below or not above:
+        return None
+    (s0, f0), (s1, f1) = max(below, key=lambda p: p[1]), min(above, key=lambda p: p[1])
+    return s0 if f1 == f0 else s0 + (s1 - s0) * (flow - f0) / (f1 - f0)
+
+
+def rating_latest(out: Path, lid: str) -> list[tuple[float, float]]:
+    """A gauge's newest archived NWS rating curve (live.py) as pairs of stage (ft) and flow (cfs); empty with none."""
+    p = newest(out / "nwps_rating" / lid, ".gz")
+    return [] if p is None else [(r["stage"], r["flow"]) for r in json.loads(gzip.decompress(p.read_bytes()))["data"]]
+
+
+def stage_text(rating: list, flow: float) -> str:
+    """A flow as a stage in feet, "12.3"; past an end of the rating curve, "above 50.0" or "below 4.1"."""
+    ft = rating_stage(rating, flow)
+    if ft is not None:
+        return f"{ft:.1f}"
+    low, high = min(rating, key=lambda p: p[1]), max(rating, key=lambda p: p[1])
+    return f"above {high[0]:.1f}" if flow > high[1] else f"below {low[0]:.1f}"
+
+
+def hefs_tile(
+    hefs: dict | None, peaks: tuple[datetime, datetime, list[float]] | None = None, rating: list | None = None
+) -> dict | None:
     """The HEFS tile of a point, in the weather tiles' shape. With `peaks` (member_peaks, a gauge): the median
-    of the members' peaks over the days the chance of flood counts, with their 5 to 95% range. Without (a
-    reservoir): the median of day 1, the day after the issue day, from the daily fan `hefs`. None when there
-    is nothing to say."""
+    of the members' peaks over the days the chance of flood counts, with their 5 to 95% range, as stages
+    where `rating` covers the median and as flows where it does not. Without (a reservoir): the median of day
+    1, the day after the issue day, from the daily fan `hefs`. None when there is nothing to say."""
     if peaks:
         _, until, cfs = peaks
         low, mid, high = percentiles(cfs, (0.05, 0.5, 0.95))
+        rating = rating or []
+        staged = rating_stage(rating, mid) is not None
+        spread = (
+            f"{stage_text(rating, low)} to {stage_text(rating, high)} ft"
+            if staged
+            else f"{flow_text(low)} to {flow_text(high)}"
+        )
         return {
             "label": f"HEFS peak, next {FLOOD_DAYS} days",
-            "value": f"{flow_text(mid)} cfs",
-            "note": f"5-95% of {len(cfs)} members' peaks: {flow_text(low)} to {flow_text(high)} · "
-            f"each at its own hour, by {both_times(until)}",
+            "value": f"{stage_text(rating, mid)} ft" if staged else f"{flow_text(mid)} cfs",
+            "note": (f"{flow_text(mid)} cfs · " if staged else "")
+            + f"5-95% of {len(cfs)} members' peaks: {spread} · each at its own hour, by {both_times(until)}",
             "flag": None,
         }
     if hefs and len(hefs["dates"]) > 1 and len(hefs["dates"][0]) == 10:
@@ -199,6 +234,77 @@ def where(ft: float, alerts: list[dict]) -> str:
     return f", above {name(reached[-1])}" if reached else f", below {name(alerts[0])}"
 
 
+def peak_ahead(official: dict | None, now: datetime) -> tuple[str, float, float | None, bool] | None:
+    """The highest stage of an official forecast among its hours from `now` on, hours past do not count: its
+    hour, the stage, the flow, and whether it is the forecast's last hour (so still rising). None without one."""
+    hour = f"{now:%Y-%m-%dT%H:%M:%SZ}"  # how the official forecast writes its hours
+    hours = zip(official["times"], official["stage_ft"], official["flow_cfs"]) if official else []
+    ahead = [h for h in hours if h[1] is not None and h[0] >= hour]
+    if not ahead:
+        return None
+    t, ft, cfs = max(ahead, key=lambda h: h[1])
+    return t, ft, cfs, t == ahead[-1][0]
+
+
+def tile(label: str, value: str, *note: str) -> dict:
+    """A tile in the weather tiles' shape; the parts of its note are joined with a dot, empty ones left out."""
+    return {"label": label, "value": value, "note": " · ".join(n for n in note if n), "flag": None}
+
+
+def gauge_tiles(
+    live: dict, alerts: list[dict], official: dict | None, peaks: tuple | None, rating: list, now: datetime
+) -> list[dict]:
+    """A gauge's tiles, stage first, the unit its flood categories are in: the newest observed stage, the
+    ensemble's peak (hefs_tile) and the peak of the official forecast in the hours ahead. A tile with no data
+    is left out."""
+    read = lambda t: datetime.fromisoformat(t.replace("Z", "+00:00"))
+    cfs_text = lambda cfs: "" if cfs is None else f"{flow_text(cfs)} cfs"
+    times = live.get("times", [])
+    none = [None] * len(times)
+    rows: list[tuple[str, float | None, float | None]] = list(
+        zip(times, live.get("stage_ft") or none, live.get("cfs") or none)
+    )
+    staged = [(t, ft, cfs) for t, ft, cfs in rows if ft is not None]
+    flowed = [(t, cfs) for t, _, cfs in rows if cfs is not None]
+    tiles = []
+    if staged:
+        t, ft, cfs = staged[-1]
+        tiles.append(tile("River now", f"{ft:.1f} ft", cfs_text(cfs), where(ft, alerts)[2:], both_times(read(t))))
+    elif flowed:
+        tiles.append(tile("River now", cfs_text(flowed[-1][1]), both_times(read(flowed[-1][0]))))
+    tiles.append(hefs_tile(None, peaks, rating))
+    peak = peak_ahead(official, now)
+    if peak and official:
+        t, ft, cfs, ends = peak
+        issued = read(official["issued"]) if official["issued"] else None
+        tiles.append(
+            tile(
+                "NWS official peak",
+                f"{ft:.1f} ft",
+                both_times(read(t)),
+                cfs_text(cfs),
+                where(ft, alerts)[2:],
+                "still rising at its last hour" if ends else "",
+                f"issued {issued:%b} {issued.day} {issued:%H:%M}Z" if issued else "",
+            )
+        )
+    return [t for t in tiles if t]
+
+
+def reservoir_tiles(obs: list, live: dict | None, hefs: dict | None) -> list[dict]:
+    """A reservoir's tiles: the newest daily observed inflow, the newest hourly value and HEFS's day 1."""
+    tiles = []
+    if obs:
+        day, cfs = obs[-1]
+        tiles.append(tile(f"Observed {day:%b} {day.day}", f"{flow_text(cfs)} cfs", "CDEC daily mean inflow"))
+    seen = [(t, v) for t, v in zip(live["times"], live["cfs"]) if v is not None] if live else []
+    if seen and live:
+        t = datetime.fromisoformat(seen[-1][0].replace("Z", "+00:00"))
+        hour = f"{t:%b} {t.day}, {t.hour % 12 or 12} {'AM' if t.hour < 12 else 'PM'} UTC"
+        tiles.append(tile(f"Hourly, {hour}", f"{flow_text(seen[-1][1])} cfs", live["source"]))
+    return [t for t in [*tiles, hefs_tile(hefs)] if t]
+
+
 def summary(live: dict, alerts: list[dict], official: dict | None, flood: dict | None, now: datetime) -> str | None:
     """A gauge's page in sentences: the newest observed stage, the peak of the official forecast in the hours
     ahead, and the ensemble's count (flood_chance). A part with no data is left out; None with none."""
@@ -209,11 +315,10 @@ def summary(live: dict, alerts: list[dict], official: dict | None, flood: dict |
     if seen:
         t, ft, cfs = seen[-1]
         parts.append(f"The river was at {ft:.1f} ft{flow(cfs)} at {both_times(read(t))}{where(ft, alerts)}.")
-    hours = zip(official["times"], official["stage_ft"], official["flow_cfs"]) if official else []
-    ahead = [h for h in hours if h[1] is not None and read(h[0]) >= now]  # hours past do not count
-    if ahead:
-        t, ft, cfs = max(ahead, key=lambda h: h[1])
-        rising = ", and is still rising at its last hour" if t == ahead[-1][0] else ""
+    peak = peak_ahead(official, now)
+    if peak:
+        t, ft, cfs, ends = peak
+        rising = ", and is still rising at its last hour" if ends else ""
         parts.append(
             f"The official forecast peaks at {ft:.1f} ft{flow(cfs)} on {both_times(read(t))}{where(ft, alerts)}{rising}."
         )
@@ -251,7 +356,12 @@ def models_latest(out: Path, lid: str, now: datetime) -> dict:
             "label": model_label(d.name),
             "issued": p.stem,
             "dates": [r["time" if hourly else "date"] for r in rows],
-            "first": "next hour" if hourly else "day 1",  # what the tile calls the first value
+            "tile": tile(
+                f"{model_label(d.name)}, {'next hour' if hourly else 'day 1'}",
+                f"{flow_text(float(rows[0]['q50']))} cfs",
+                f"5-95%: {flow_text(float(rows[0]['q05']))} to {flow_text(float(rows[0]['q95']))}",
+                f"issued {p.stem}",
+            ),
             **{k: [round(float(r[k])) for r in rows] for k in ["q05", "q25", "q50", "q75", "q95"] if k in rows[0]},
             "manifest": read_manifest(d / "MODEL.json"),
         }
@@ -881,13 +991,13 @@ def build(out: Path, now: datetime) -> dict:
     # per gauge: (the highest flood category the official stage forecast still reaches, its chance of flood)
     nearness = {}
     gauges = []  # what board() reads, per gauge
-    hour = f"{now:%Y-%m-%dT%H:%M:%SZ}"  # how the official forecast writes its hours
     for lid, (name, lat, lon) in RESERVOIRS.items():
         files = list((out / "hefs_daily" / lid).glob("*.gz")) if (out / "hefs_daily" / lid).is_dir() else []
         archive_days |= {p.stem[:8] for p in files}
         obs_path = out / "cdec_inflow" / f"{SCORED.get(lid, '')}.csv"
         obs = sorted(read_obs(obs_path).items())[-OBS_DAYS:] if obs_path.exists() else []
         hefs = hefs_latest(out, lid)
+        live = live_latest(out, lid)
         point = {
             "lid": lid,
             "kind": "reservoir",
@@ -907,11 +1017,11 @@ def build(out: Path, now: datetime) -> dict:
                     "obs": [[d.isoformat(), v] for d, v in obs],
                     "chart_note": chart_note(False, False, 0),
                     "hefs": hefs,
-                    "hefs_tile": hefs_tile(hefs),
+                    "tiles": reservoir_tiles(obs, live, hefs),
                     "models": models_latest(out, lid, now),
                     "official": None,
                     "weather": weather_latest(out, lid),
-                    "live": live_latest(out, lid),
+                    "live": live,
                     "alerts": [],
                 }
             )
@@ -934,9 +1044,7 @@ def build(out: Path, now: datetime) -> dict:
         alerts = live.get("alerts", [])
         official = official_latest(out, lid)
         flood = flood_chance(out, lid, alerts, now)
-        stages = zip(official["stage_ft"], official["times"]) if official else []
-        ahead = [(v, t) for v, t in stages if v is not None and t >= hour]  # hours past do not count
-        peak, peak_at = max(ahead, key=lambda s: s[0], default=(None, None))
+        peak_at, peak, _, ends = peak_ahead(official, now) or (None, None, None, False)
         reached = [CATEGORIES.index(a["label"].lower()) + 1 for a in alerts if peak is not None and peak >= a["ft"]]
         nearness[lid] = (max(reached, default=0), flood["chance"] if flood else 0)
         gauges.append(
@@ -949,7 +1057,7 @@ def build(out: Path, now: datetime) -> dict:
                 "now_ft": next((v for v in reversed(live.get("stage_ft", [])) if v is not None), None),
                 "peak_ft": peak,
                 "peak_at": peak_at,
-                "ends": bool(ahead) and peak_at == ahead[-1][1],
+                "ends": ends,
             }
         )
         point["status"] = {**STATUSES[1 + nearness[lid][0]], "faint": False}
@@ -961,7 +1069,9 @@ def build(out: Path, now: datetime) -> dict:
                     **point,
                     "obs": [],
                     "hefs": hefs_hourly_latest(out, lid, now),
-                    "hefs_tile": hefs_tile(None, member_peaks(out, lid, now)),
+                    "tiles": gauge_tiles(
+                        live, alerts, official, member_peaks(out, lid, now), rating_latest(out, lid), now
+                    ),
                     "models": models_latest(out, lid, now),
                     "official": official,
                     "weather": weather_latest(out, lid),
